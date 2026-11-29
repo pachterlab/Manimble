@@ -21,6 +21,8 @@ struct PresentSlide: Decodable {
     var buildNotes: String?
     /// Still building: an image page showing the editor's still (`file`), or a "Building…" card when it has none.
     var pending: Bool?
+    /// The slide's background colour (#RRGGBB), painted behind its clips.
+    var background: String?
 }
 
 struct PresentDeck: Decodable {
@@ -48,7 +50,8 @@ final class AnimatedPlayer: NSObject {
     private enum Mode { case play, end, reverse }
 
     /// One AVPlayer and its layer. Each slide gets a fresh pair, and the old one stays on screen until the new
-    /// clip's first frame is ready, so moving between slides never flashes black (or a stale frame).
+    /// clip's first frame is ready, and a moment after (`retire`), so moving between slides never flashes black
+    /// (or a stale frame).
     private final class Deck {
         let player = AVPlayer()
         let layer: AVPlayerLayer
@@ -72,6 +75,11 @@ final class AnimatedPlayer: NSObject {
     private let root: NSView
     private var current: Deck?
     private var pending: Deck?
+    /// Clips just replaced, kept under the new one for a moment: `isReadyForDisplay` can come a frame or two before
+    /// the new clip's first frame is drawn, and the black behind them showed in between (issue #21).
+    private var retiring: [Deck] = []
+    /// The slide's background colour, the size of its picture, under the clips: what shows if there is still a gap.
+    private let backdrop = CALayer()
     private let still = CALayer()
     private let zoom: ShowZoom
     private let progress = CALayer()
@@ -113,6 +121,8 @@ final class AnimatedPlayer: NSObject {
         still.contentsGravity = .resizeAspect
         still.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         zoom.stage.addSublayer(still)
+        zoom.stage.insertSublayer(backdrop, at: 0)       // the clips go above it, under the still
+        backdrop.isHidden = true
         progress.backgroundColor = Theme.accent.cgColor
         progress.frame = CGRect(x: 0, y: 0, width: 0, height: 3)
         root.layer?.addSublayer(progress)
@@ -187,6 +197,7 @@ final class AnimatedPlayer: NSObject {
         placeholder.isHidden = blackedOut || slide.pending != true || slide.file != nil
         if slide.kind == "image" {
             discard(current); current = nil
+            backdrop.isHidden = true                     // a still may not be the clips' shape
             setStill(slide.file.flatMap(loadImage))
             finished = true
             onChange?()
@@ -243,11 +254,27 @@ final class AnimatedPlayer: NSObject {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         d.layer.opacity = blackedOut ? 0 : 1
         still.contents = nil
+        if let hex = slides[index].background, d.layer.videoRect.width > 0 {
+            backdrop.backgroundColor = DarkMode.map(NSColor(hex: hex)).cgColor
+            backdrop.frame = d.layer.videoRect
+            backdrop.isHidden = blackedOut
+        }
         CATransaction.commit()
-        if current !== d { discard(current) }
+        if let old = current, old !== d { retire(old) }
         current = d
         if pending === d { pending = nil }
         onChange?()
+    }
+
+    /// Pause a replaced clip and take it away a moment later, once the clip above it is surely drawn.
+    private func retire(_ d: Deck) {
+        d.player.pause(); d.clear()
+        retiring.append(d)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak d] in
+            guard let self, let d, let i = self.retiring.firstIndex(where: { $0 === d }) else { return }
+            self.retiring.remove(at: i)
+            self.discard(d)
+        }
     }
 
     private func discard(_ d: Deck?) {
@@ -367,7 +394,8 @@ final class AnimatedPlayer: NSObject {
         let file = (p?.currentItem?.asset as? AVURLAsset)?.url.lastPathComponent ?? "-"
         let t = p.map { String(format: "%.2f", $0.currentTime().seconds) } ?? "-"
         let st = p.map { ["paused", "waiting", "playing"][$0.timeControlStatus.rawValue] } ?? "-"
-        return "slide \(index + 1)/\(slides.count) \(s.scene)#\(s.index) file=\(file) t=\(t) \(st) finished=\(finished) pending=\(pending != nil) building=\(slides.filter { $0.pending == true }.count) layers=\(zoom.stage.sublayers?.count ?? 0)"
+        return "slide \(index + 1)/\(slides.count) \(s.scene)#\(s.index) file=\(file) t=\(t) \(st) finished=\(finished) pending=\(pending != nil) building=\(slides.filter { $0.pending == true }.count) layers=\(zoom.stage.sublayers?.count ?? 0) retiring=\(retiring.count)"
+            + " backdrop=\(backdrop.isHidden ? "hidden" : backdrop.backgroundColor.flatMap { NSColor(cgColor: $0)?.hexString } ?? "-")"
     }
 
     func jump(section k: Int) {
@@ -395,6 +423,8 @@ final class AnimatedPlayer: NSObject {
                 blackedOut.toggle()
                 CATransaction.begin(); CATransaction.setAnimationDuration(0.25)
                 current?.layer.opacity = blackedOut ? 0 : 1
+                for d in retiring { d.layer.opacity = 0 }
+                if slides[index].kind != "image", current != nil { backdrop.isHidden = blackedOut }
                 CATransaction.commit()
                 if slides[index].kind == "image" { setStill(blackedOut ? nil : slides[index].file.flatMap(loadImage)) }
                 placeholder.isHidden = blackedOut || slides[index].pending != true || slides[index].file != nil
@@ -458,6 +488,7 @@ final class AnimatedPlayer: NSObject {
     func exit() {
         generation += 1
         discard(pending); discard(current); pending = nil; current = nil
+        retiring.forEach(discard); retiring = []
         hideWork?.cancel()
         if shown { NSApp.presentationOptions = savedOptions }
         window.dismiss()

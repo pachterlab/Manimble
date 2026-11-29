@@ -3595,6 +3595,21 @@ class Manimble:
                 info["transparency"] = round(1 - float(m.group(1)), 3) if m else 0.0
         return info
 
+    def _slide_background(self, s: dict) -> str:
+        """The colour behind a slide's picture: its own background colour (mixed with the deck's by its
+        transparency, as interpolate_color draws it), else the deck's. For the show, which paints it behind the clips."""
+        base = self._default_background()
+        try:
+            src, fn = self._construct(s)
+            info = self._bg_parse([t for _, _, t in self._bg_statements(src, fn)])
+        except Exception:                           # noqa: BLE001
+            return base
+        if info["mode"] != "color" or not info["color"]:
+            return base
+        t = min(max(float(info["transparency"] or 0), 0.0), 1.0)
+        mix = [round(int(info["color"][i:i + 2], 16) * (1 - t) + int(base[i:i + 2], 16) * t) for i in (1, 3, 5)]
+        return "#" + "".join(f"{v:02X}" for v in mix)
+
     def _bg_code(self, req: dict, base: str) -> list[str]:
         mode = req.get("mode")
         t = min(max(float(req.get("transparency", 0) or 0), 0.0), 1.0)
@@ -4451,6 +4466,7 @@ class Manimble:
         for number, s in enumerate(selected):
             scene_notes = self._notes_of(s["name"])
             first_notes = self._first_build_notes(s["name"])
+            background = self._slide_background(s)
             still = bool(stills) and s["name"] in stills
             if still or (pending and s["name"] in pending):
                 try:
@@ -4468,7 +4484,7 @@ class Manimble:
                         "revFile": None, "loop": False, "autoNext": False, "rate": 1.0, "revRate": 1.0,
                         "notes": scene_notes,
                         "buildNotes": first_notes if k == 0 else (build_notes[k] if k < len(build_notes) else ""),
-                        "pending": not still,
+                        "pending": not still, "background": background,
                     })
                 continue
             data = json.loads((deck / "slides" / f"{s['name']}.json").read_text())
@@ -4494,6 +4510,7 @@ class Manimble:
                     # Manim Slides gives each build the notes= of the next_slide() before it: the slide's for the
                     # first build, which has its own in a `# manimble build notes` line
                     "notes": scene_notes, "buildNotes": first_notes if k == 0 else slide.get("notes") or "",
+                    "background": background,
                 })
         return out
 
