@@ -347,7 +347,7 @@ extension MainController {
         bar.subscriptButton.state = mode == false ? .on : .off
         bar.bullets.isEnabled = isText && o?.textOk == true; bar.numbers.isEnabled = bar.bullets.isEnabled
         bar.outdent.isEnabled = bar.bullets.isEnabled; bar.indent.isEnabled = bar.bullets.isEnabled
-        bar.colorButton.isEnabled = o != nil && o?.kind != "image"
+        bar.colorButton.isEnabled = o != nil && o?.kind != "image" && o?.kind != "video"
         bar.setColor(NSColor(hex: o?.color ?? "#FFFFFF"))
         bar.bold.state = o?.weight?.uppercased() == "BOLD" ? .on : .off
         bar.italic.state = ["ITALIC", "OBLIQUE"].contains(o?.slant?.uppercased() ?? "") ? .on : .off
@@ -367,7 +367,7 @@ extension MainController {
 
     /// The swatch grid under the "A" control: a row of greys and one of tints and shades per hue, plus the panel.
     @objc func colorButtonPressed(_ b: NSButton) {
-        guard let o = objInfo, o.kind != "image" else { return }
+        guard let o = objInfo, o.kind != "image", o.kind != "video" else { return }
         let m = NSMenu()
         let grid = ColorGridView(current: o.color) { [weak self] hex in
             guard let self = self else { return }
@@ -383,7 +383,7 @@ extension MainController {
     }
 
     @objc func openColorPanel() {
-        guard let o = objInfo, o.kind != "image" else { return }
+        guard let o = objInfo, o.kind != "image", o.kind != "video" else { return }
         let panel = NSColorPanel.shared
         panel.setTarget(self); panel.setAction(#selector(colorPanelChanged(_:)))
         panel.color = NSColor(hex: o.color ?? "#FFFFFF")

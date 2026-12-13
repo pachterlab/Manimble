@@ -20,6 +20,7 @@ import time
 import traceback
 from pathlib import Path
 
+from . import video
 from .srcedit import (BLANK_CELLS, BOX_PAD, EditError, Planner, Project, Src, _stmt_lines, box_tag, ensure_helpers, fmt, py_str, py_tex,
                       CHAR_STYLES, insert_kwarg, map_ranges, t2_literals, remove_kwargs, unwrap_soft, vec_expr, wrap_soft)
 
@@ -972,6 +973,8 @@ class Manimble:
                 info["border"] = self.planner.border_of(o)
                 if o.get("path"):
                     info["imagePath"] = o["path"]
+            elif o["kind"] == "video":
+                info["video"] = video.info(self, self.scene(name), o)
             else:
                 info["shape"] = o["value"]
                 if o["kind"] == "line" and named:
