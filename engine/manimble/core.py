@@ -3159,7 +3159,7 @@ class Manimble:
                     continue
                 pages[st["png"]] = [[round(v[1] / pw, 5), round(v[2] / ph, 5), round(v[3] / pw, 5), round(v[4] / ph, 5)]
                                     for v in st.get("visible", [])
-                                    if (objs.get(str(int(v[0]))) or {}).get("kind") == "image"]
+                                    if (objs.get(str(int(v[0]))) or {}).get("kind") in ("image", "video")]
             last = next((st["png"] for st in reversed(data["stops"]) if st.get("png")), None)
             if last:
                 pages["thumb.jpg"] = pages[last]

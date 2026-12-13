@@ -77,7 +77,8 @@ These are described in [Pictures and Python plots](pictures.md).
 **Insert ▸ Video…** puts a video on the slide, and can pause it at chosen times with text on screen. Each pause is a
 build: the video holds its frame until you click, then plays on to the next pause.
 
-1. Choose the video (MP4 or MOV).
+1. Choose the video (MP4 or MOV). It has to be one the computer can play: on Windows, HEVC videos (an iPhone's
+   default) need Microsoft's HEVC Video Extensions, or converting to H.264.
 2. Play it, or drag along the bar, and click **Pause Here** where the slide should wait. Type the text to show there, or
    leave it empty. Playing the video in this window stops at each pause, as the show does.
 3. Untick **Play its sound** to show the video silently.
@@ -91,7 +92,7 @@ To add, move or remove pauses, or turn the sound on or off later, double-click t
 
 Turn on **Play ▸ Show Animations** to present the video; as stills, the show has one picture per pause, without
 sound. The sound stops at each pause and goes on with the video. Long videos take a while to build the first time the show is played, and again when the slide
-changes. For now, videos can only be inserted in the macOS app.
+changes.
 
 In the code, the video is a `Video` from `manimble_video.py`, a small module Manimble adds to the deck:
 

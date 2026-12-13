@@ -107,6 +107,26 @@ def info(m, scene: dict, obj: dict) -> dict:
     return out
 
 
+def file_info(path: str) -> dict:
+    """What a video file holds: {ok, duration, aspect, rotation, sound}. `aspect` is width / height as it is shown, once
+    turned `rotation` degrees clockwise (a phone held upright films on its side)."""
+    import av
+    try:
+        with av.open(path) as f:
+            if not f.streams.video:
+                return {"ok": False, "error": f"{Path(path).name} has no video in it"}
+            s = f.streams.video[0]
+            length = float(s.duration * s.time_base) if s.duration else (f.duration or 0) / av.time_base
+            frame = next(f.decode(s), None)
+            if frame is None or length <= 0:
+                return {"ok": False, "error": f"{Path(path).name} has no pictures in it"}
+            turn = -round((getattr(frame, "rotation", 0) or 0) / 90) * 90 % 360
+            wide, high = (frame.height, frame.width) if turn % 180 else (frame.width, frame.height)
+            return {"ok": True, "duration": length, "aspect": wide / high, "rotation": turn, "sound": bool(f.streams.audio)}
+    except (av.error.FFmpegError, OSError) as exc:
+        return {"ok": False, "error": f"{Path(path).name} cannot be read: {exc}"}
+
+
 # ---------------------------------------------------------------- writing it
 class _Writer:
     def __init__(self, m, fn, indent: str):
@@ -200,7 +220,7 @@ def insert(m, req: dict) -> dict:
             var = w.name("video")
             # fills an empty slide; beside other things it starts out smaller. `aspect` is width / height
             frame = rec["data"]["frame"]
-            aspect = float(req.get("aspect") or 16 / 9)
+            aspect = float(req.get("aspect") or file_info(str(Path(m.deck) / req["file"])).get("aspect") or 16 / 9)
             width = min(frame[0], frame[1] * aspect)
             if stops[k]["visible"]:
                 width *= 0.6

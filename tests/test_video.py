@@ -3,6 +3,7 @@ resize and delete it, and build the slide's clips. Needs the engine's Python (ma
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -272,6 +273,28 @@ class VideoTests(unittest.TestCase):
         self.insert()
         self.assertIsNone(self.video()[1]["video"]["sound"])
         self.assertIsNone(tones(self.build()[0]["file"], [0.5]))
+
+    def test_file_info(self):
+        from manimble import video
+        got = video.file_info(str(self.deck / "clip.mp4"))
+        self.assertEqual((got["ok"], got["rotation"], got["sound"]), (True, 0, True))
+        self.assertAlmostEqual(got["duration"], 6, delta=0.05)
+        self.assertAlmostEqual(got["aspect"], 16 / 9, places=3)
+        (self.deck / "not.mp4").write_text("hello")
+        self.assertFalse(video.file_info(str(self.deck / "not.mp4"))["ok"])
+        self.assertFalse(video.file_info(str(self.deck / "missing.mp4"))["ok"])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required")
+    def test_upright_phone_video(self):
+        from manimble import video
+        side = self.deck / "side.mp4"                   # filmed on its side: to be turned clockwise to stand up
+        subprocess.run(["ffmpeg", "-v", "error", "-display_rotation", "-90", "-i", str(self.deck / "clip.mp4"), "-c", "copy", str(side)], check=True)
+        got = video.file_info(str(side))
+        self.assertEqual(got["rotation"], 90)
+        self.assertAlmostEqual(got["aspect"], 9 / 16, places=3)
+        r = video.insert(self.m, {"scene": "Demo", "stop": 0, "file": "side.mp4", "pauses": []})       # no aspect: from the file
+        self.assertTrue(r.get("ok"), r)
+        self.assertIn("set(width=4.5)", self.code())
 
     def test_speed(self):
         self.insert()
