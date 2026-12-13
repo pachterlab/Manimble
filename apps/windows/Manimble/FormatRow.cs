@@ -43,7 +43,7 @@ public partial class MainWindow
         foreach (var c in new Control[] { BoldButton, ItalicButton, AlignLeftButton, AlignCenterButton, AlignRightButton, AlignJustifyButton,
                                           SpacingButton, ColumnsButton }) c.IsEnabled = isText;
         foreach (var c in new Control[] { SuperscriptButton, SubscriptButton, BulletsButton, NumbersButton, OutdentButton, IndentButton }) c.IsEnabled = plain;
-        TextColorButton.IsEnabled = canvas.Selected.Count > 0 && o?.Kind != "image";
+        TextColorButton.IsEnabled = canvas.Selected.Count > 0 && o?.Kind is not ("image" or "video");
         TextColorBar.Background = new SolidColorBrush(o?.Color is string hex && TryColor(hex) is Color col ? col : Colors.White);
 
         BoldButton.IsChecked = isText && string.Equals(o!.Weight, "BOLD", StringComparison.OrdinalIgnoreCase);

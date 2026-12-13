@@ -1050,7 +1050,7 @@ final class CanvasView: MTKView {
                     if lineOverrides[sp.oid] != nil || sp.oid == inline?.oid && inline?.cell == nil { continue }
                     let hole = sp.oid == inline?.oid ? inline?.cell?.area : nil
                     let o = overrides[sp.oid]
-                    let map = darkImages || sceneObjects[String(sp.oid)]?.kind != "image"
+                    let map = darkImages || !["image", "video"].contains(sceneObjects[String(sp.oid)]?.kind ?? "")
                     if let o = o, let rep = o.replacement, let b = stop.box(of: sp.oid) {
                         let r = replacementBox(sp.oid, o, ink: b, rep)
                         drawTex(rep.tex, r.x0, r.y0, r.w, r.h)
@@ -1306,7 +1306,7 @@ final class CanvasView: MTKView {
     /// A picture or shape: its side handles stretch it (as in PowerPoint), its corners keep its proportions.
     private func stretchable(_ oid: Int) -> Bool {
         guard let o = sceneObjects[String(oid)] else { return false }
-        return o.kind == "image" || o.kind == "shape"
+        return o.kind == "image" || o.kind == "video" || o.kind == "shape"
     }
 
     /// The handles an object's box shows beyond its corners.

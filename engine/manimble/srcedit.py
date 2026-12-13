@@ -1246,10 +1246,12 @@ class Planner:
         fdef = src.enclosing(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
         scope = fdef if fdef is not None else src.tree
         uses = [n for n in ast.walk(scope) if isinstance(n, ast.Name) and n.id == var and n is not stmt.targets[0]]
-        own, shown, other = [], [], []
+        own, shown, other, plays = [], [], [], []
         for n in uses:
             s = src.enclosing(n, ast.stmt)
-            if isinstance(n.ctx, ast.Store) or s is None or s is stmt or src.enclosing(n, (ast.Lambda, ast.FunctionDef,
+            if obj.get("kind") == "video" and s is not None and play_call(s, var) is not None:
+                plays.append(s)                      # `self.play(var.play_to(3))`: a part of the video
+            elif isinstance(n.ctx, ast.Store) or s is None or s is stmt or src.enclosing(n, (ast.Lambda, ast.FunctionDef,
                                                                                          ast.AsyncFunctionDef)) is not fdef:
                 other.append(n)
             elif isinstance(s, ast.Expr) and isinstance(_chain_root(s.value), ast.Name) and _chain_root(s.value).id == var:
@@ -1263,6 +1265,9 @@ class Planner:
             edits.append(self._cut_stmt(src, stmt))
             for s in own:
                 edits.append(self._cut_stmt(src, s))
+        for s in plays:                              # a build keeps an animation, which Manim Slides needs
+            a, b = _stmt_lines(src, s)
+            edits.append(Edit(src.rel, a, b, " " * s.col_offset + "self.wait(0.1)\n"))
         gone = {id(stmt)} | {id(s) for s in own} if not other else set()
         for n in shown:
             if any(id(p) in gone for p in _ancestors(src, n)):
@@ -1525,7 +1530,7 @@ class Planner:
             fdef = src.enclosing(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
             used = {n.id for n in ast.walk(fdef) if isinstance(n, ast.Name)} if fdef is not None else set()
             used |= taken or set()
-            base = {"text": "text", "tex": "formula", "image": "image", "line": "line", "table": "table"}.get(obj["kind"], "shape")
+            base = {"text": "text", "tex": "formula", "image": "image", "video": "video", "line": "line", "table": "table"}.get(obj["kind"], "shape")
             i = 1
             while f"{base}{i}" in used:
                 i += 1
@@ -2400,6 +2405,22 @@ def name_map(obj: dict, name: str):
 def _func_name(call) -> str | None:
     f = call.func
     return f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
+
+
+def is_self(call, method: str) -> bool:
+    """Whether `call` is `self.<method>(...)`."""
+    return isinstance(call, ast.Call) and ast.unparse(call.func) == f"self.{method}"
+
+
+def play_call(stmt, var: str):
+    """The `var.play_to(...)` or `var.play_to_end(...)` call of a `self.play(...)` statement that plays only that."""
+    c = stmt.value if isinstance(stmt, ast.Expr) else None
+    if not (is_self(c, "play") and len(c.args) == 1 and isinstance(c.args[0], ast.Call)):
+        return None
+    f = c.args[0].func
+    ok = isinstance(f, ast.Attribute) and f.attr in ("play_to", "play_to_end") \
+        and isinstance(f.value, ast.Name) and f.value.id == var
+    return c.args[0] if ok else None
 
 
 def _chain_root(expr):

@@ -80,5 +80,5 @@ manimbler --convert talk.manimble --to html --output talk.html
 | `--fps N` | The movie's frame rate (default 30). |
 | `--force` | Replace existing output. |
 
-Conversion follows the deck's `order.txt`. Movies have no sound. PDF and HTML conversion use the installed Manim
+Conversion follows the deck's `order.txt`. Movies have the sound of the videos on the slides, but no narration. PDF and HTML conversion use the installed Manim
 Slides; keep a generated HTML file together with its `_assets` folder when you share it.

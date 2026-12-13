@@ -172,6 +172,13 @@ Pictures: copy the file into the deck folder (or the project's `assets`), then
 `ImageMobject(path).set(width=5).move_to((3.5, 0, 0))`. SVG artwork:
 `SVGMobject(path).set(height=3).move_to(...)`.
 
+Videos that pause: if the deck has `manimble_video.py` (Manimble adds it with
+Insert ▸ Video…), `v = Video("clip.mp4").set(width=14.222)`, `self.add(v)`, then
+`self.play(v.play_to(3.2))` plays to 3.2 s and holds; show text, call
+`self.next_slide()`, and go on with another `play_to(...)` or `v.play_to_end()`.
+The video's sound plays too (`Video(..., sound=False)` for none).
+Keep those as plain statements in `construct` so Manimble can edit the pauses.
+
 Scientific icons: if the `biocartoon` command is installed (it comes with
 Manimble), `biocartoon search "mitochondrion" --icons --limit 8` finds icons,
 `biocartoon get ID` gives the license and credit line, and

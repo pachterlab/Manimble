@@ -197,6 +197,7 @@ public sealed class AnimatedShowWindow : Window
         back.Opacity = 0;
         back.Source = new Uri(path);
         back.SpeedRatio = Math.Max(0.1, m == Mode.Reverse ? slide.RevRate : slide.Rate);
+        back.IsMuted = m == Mode.End;                    // going back shows a clip's last frame: no blip of its sound
         back.Play();
         if (m == Mode.End) back.Pause();
     }

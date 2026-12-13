@@ -77,7 +77,7 @@ struct CharDecorations: Decodable {
 }
 
 struct ObjInfo: Decodable {
-    var kind: String                 // text | tex | image | line | shape | table | drawing
+    var kind: String                 // text | tex | image | video | line | shape | table | drawing
     var value: String
     var fontSize: Double?
     var color: String?
@@ -98,6 +98,7 @@ struct ObjInfo: Decodable {
     var image: String?
     var imagePath: String?           // absolute path of the picture file (images)
     var border: String?              // a picture's border colour (#RRGGBB), nil without one
+    var video: VideoInfo?            // a video's file and pauses
     var shape: String?
     var rotation: Double?            // degrees, from the object's own rotate() calls
     var dims: [Double]?              // manim width/height in frame pixels

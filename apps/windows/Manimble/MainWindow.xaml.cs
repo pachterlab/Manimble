@@ -132,7 +132,7 @@ public partial class MainWindow : Window
         canvas.CellCommitted += CommitCell;
         canvas.HasCornerAction = oid => PlotOf(oid) != null;
         canvas.CornerAction += RerunPlot;
-        canvas.ObjectDoubleClicked += EditPlot;
+        canvas.ObjectDoubleClicked += oid => { if (scene?.Obj(oid)?.Kind == "video") EditVideoPauses(oid); else EditPlot(oid); };
         canvas.CanDrop = d => d.GetDataPresent(BioCartoonPanel.DragFormat) || CanDropPictures(d);
         canvas.DataDropped += (d, p) =>
         {
@@ -208,6 +208,7 @@ public partial class MainWindow : Window
         Workspace.CleanStale();
         pendingDeck = deck;
         if (Environment.GetEnvironmentVariable("MANIMBLE_TEST_FORMAT") is { Length: > 0 } formatDir) _ = FormatTest(formatDir);
+        if (Environment.GetEnvironmentVariable("MANIMBLE_TEST_VIDEO") is { Length: > 0 } video) _ = VideoTest(video);
         await StartWithSetup(firstLaunch: true);
     }
 
@@ -1196,6 +1197,7 @@ public partial class MainWindow : Window
             ArrangeBar.Visibility = Visibility.Visible;
             SlideAlignBar.Visibility = Visibility.Visible;
             BorderFields.Visibility = Visibility.Collapsed;
+            ShowVideoFields(null);
             if (sel.Count > 1)
             {
                 SelTitle.Text = $"{sel.Count} objects";
@@ -1211,7 +1213,7 @@ public partial class MainWindow : Window
             if (o == null) { SelTitle.Text = "Object"; SelDetail.Text = ""; SelFields.Visibility = Visibility.Collapsed; return; }
             var kind = o.Kind switch
             {
-                "text" => "Text", "tex" => "Formula", "image" => "Picture", "line" => "Line", "table" => "Table",
+                "text" => "Text", "tex" => "Formula", "image" => "Picture", "video" => "Video", "line" => "Line", "table" => "Table",
                 "shape" => o.Shape ?? "Shape", _ => o.Kind,
             };
             SelTitle.Text = o.IsText ? $"{kind}: {Short(o.Value)}" : kind;
@@ -1226,6 +1228,7 @@ public partial class MainWindow : Window
             if (o.Kind == "table") ShowTableEditor(sel[0], o); else HideTableEditor();
             ColorBox.Text = o.Color ?? "";
             ColorSwatchFill.Background = o.Color != null && TryColor(o.Color) is Color c ? new SolidColorBrush(c) : Brushes.Transparent;
+            ShowVideoFields(o);
             if (o.Kind == "image")
             {
                 BorderFields.Visibility = Visibility.Visible;
@@ -1522,7 +1525,7 @@ public partial class MainWindow : Window
             case "w" or "h" when v > 0:
             {
                 var (w, h) = Dims(s, o);
-                var stretch = AspectLock.IsChecked != true && o.Kind is "image" or "shape";
+                var stretch = AspectLock.IsChecked != true && o.Kind is "image" or "video" or "shape";
                 if (!stretch)
                 {
                     var ratio = (string)box.Tag == "w" ? v / Math.Max(1, w) : v / Math.Max(1, h);
@@ -1601,6 +1604,12 @@ public partial class MainWindow : Window
                 var plot = sel[0];
                 Add("Edit Plot…", () => EditPlot(plot), gesture: "Enter");
                 Add("Run Plot Again", () => RerunPlot(plot));
+            }
+            if (sel.Count == 1 && o is { Kind: "video", Video.Pauses: not null })
+            {
+                m.Items.Add(new Separator());
+                var video = sel[0];
+                Add("Edit Pauses…", () => EditVideoPauses(video), gesture: "Enter");
             }
             m.Items.Add(new Separator());
             Add("Bring to Front", () => ArrangeSelection("front"), gesture: "Ctrl+Shift+]");
@@ -2287,7 +2296,9 @@ public partial class MainWindow : Window
             case Key.Up: Nudge(0, -step); e.Handled = canvas.Selected.Count > 0; break;
             case Key.Down: Nudge(0, step); e.Handled = canvas.Selected.Count > 0; break;
             case Key.Enter when canvas.Selected.Count == 1:
-                if (PlotOf(canvas.Selected[0]) != null) EditPlot(canvas.Selected[0]); else canvas.BeginTextEdit(canvas.Selected[0]);
+                if (PlotOf(canvas.Selected[0]) != null) EditPlot(canvas.Selected[0]);
+                else if (SelectedObj?.Kind == "video") EditVideoPauses(canvas.Selected[0]);
+                else canvas.BeginTextEdit(canvas.Selected[0]);
                 e.Handled = true; break;
             case Key.Escape: canvas.Select(Array.Empty<int>()); e.Handled = true; break;
         }

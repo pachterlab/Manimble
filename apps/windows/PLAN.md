@@ -61,6 +61,9 @@ an MSIX or zip build, and a CI job in `.github/workflows`.
   the stills show and Presenter View) and the Alt Text tab are in. Rulers (View > Ruler, Ctrl+Shift+R) and guides
   (dragged off the rulers or added from the View menu, moved by dragging, removed by dragging them off the slide, snap
   targets, remembered per deck) are in. Text boxes have side handles that set their wrap width. Table cells are typed into on the slide (double-click a cell) or in the inspector's grid, which also adds and removes rows and columns. BioCartoon icons are in (Insert > BioCartoon Icons…: search, category and collection filters, click or drag an icon onto the slide; SVG when the icon has one); the Mac's credit tags in the picture files, Your library and favourites are not. Python plots are in (Insert > Python Plot…: code or a linked .py file, ▶ on the plot runs it again, double-click edits it, the Mac's plot1@hash.png + plot1.plot.json format). Extract Elements is left out for now: the Mac uses macOS's subject-lifting model, and Windows has no general equivalent (an optional model such as rembg would be the way, if it is wanted later).
+- **Videos:** Insert > Video… and Edit Pauses… are in (`VideoWindow.cs`; the engine's `video_info`, `insert_video` and
+  `video_pauses`), written on a Mac: compiled, not yet run on Windows. To check there: `MANIMBLE_TEST_VIDEO=<file>`, a
+  phone video held upright (WPF may or may not turn it itself), and the sound in the animated show.
 - **Phase 3, presenting and sharing:** the animated show, the animation preview and Presenter View are done; New Deck,
   export (PowerPoint, PDF, movie, Beamer, Python) and import (PowerPoint, Beamer) are in. Portable projects are in:
   Save Project Copy, Save .manimble and Share .manimble (`.manimble`, the Mac app's format) and opening packages. Scripted

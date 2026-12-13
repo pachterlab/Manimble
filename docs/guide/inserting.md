@@ -72,6 +72,38 @@ remove the last row or column. Click **Apply Table** to write the changes.
 
 These are described in [Pictures and Python plots](pictures.md).
 
+## Videos
+
+**Insert ▸ Video…** puts a video on the slide, and can pause it at chosen times with text on screen. Each pause is a
+build: the video holds its frame until you click, then plays on to the next pause.
+
+1. Choose the video (MP4 or MOV). It has to be one the computer can play: on Windows, HEVC videos (an iPhone's
+   default) need Microsoft's HEVC Video Extensions, or converting to H.264.
+2. Play it, or drag along the bar, and click **Pause Here** where the slide should wait. Type the text to show there, or
+   leave it empty. Playing the video in this window stops at each pause, as the show does.
+3. Untick **Play its sound** to show the video silently.
+4. Click **Insert**. The file is copied into the deck folder.
+
+On an empty slide the video fills the frame; next to other things it starts out smaller. Move and resize it like a
+picture. The text of a pause is an ordinary text object on its build: move it, restyle it, or insert more objects there,
+and they appear once the video has stopped. The text fades out when the video plays on.
+
+To add, move or remove pauses, or turn the sound on or off later, double-click the video, or select it and click **Edit Pauses…** in the inspector.
+
+Turn on **Play ▸ Show Animations** to present the video; as stills, the show has one picture per pause, without
+sound. The sound stops at each pause and goes on with the video. Long videos take a while to build the first time the show is played, and again when the slide
+changes.
+
+In the code, the video is a `Video` from `manimble_video.py`, a small module Manimble adds to the deck:
+
+```python
+video1 = Video("clip.mp4").set(width=14.222).move_to((0, 0, 0))  # manimble
+self.add(video1)  # manimble
+self.play(video1.play_to(3.2))          # play to 0:03.2 and hold
+self.next_slide()
+self.play(video1.play_to_end())
+```
+
 ## Slide numbers
 
 Choose **Insert ▸ Slide Numbers…** to put a number on every slide of the show.
