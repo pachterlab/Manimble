@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
@@ -43,15 +44,46 @@ class Busy(Slide):
 '''
 
 
-def make_clip(path, seconds=6, rate=10, size=(320, 180)):
-    """A clip whose grey level says the time: 30 per second."""
+def make_clip(path, seconds=6, rate=10, size=(320, 180), sound=True):
+    """A clip whose grey level says the time, 30 per second, and so does its tone: 300 Hz, then 500, 700, ..."""
     with av.open(str(path), "w") as f:
         s = f.add_stream("libx264", rate=rate)
         s.width, s.height, s.pix_fmt = *size, "yuv420p"
+        a = f.add_stream("aac", rate=44100, layout="mono") if sound else None
         for i in range(seconds * rate):
             frame = av.VideoFrame.from_ndarray(np.full((size[1], size[0], 3), 30 + 30 * (i // rate), np.uint8), format="rgb24")
             f.mux(s.encode(frame))
         f.mux(s.encode())
+        if sound:
+            t = np.arange(seconds * 44100) / 44100
+            wave = 0.5 * np.sin(2 * np.pi * (300 + 200 * np.floor(t)) * t).astype(np.float32)
+            for i in range(0, len(wave), 1024):
+                frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(wave[None, i:i + 1024]), format="fltp", layout="mono")
+                frame.sample_rate, frame.pts, frame.time_base = 44100, i, Fraction(1, 44100)
+                f.mux(a.encode(frame))
+            f.mux(a.encode())
+
+
+def tones(path, times):
+    """The tone heard around each time of a movie, in Hz (0: silence), or None when it has no sound track."""
+    with av.open(str(path)) as f:
+        if not f.streams.audio:
+            return None
+        even = av.AudioResampler(format="fltp", layout="mono", rate=48000)
+        out = np.zeros(int((f.duration / av.time_base + 1) * 48000))
+        for frame in f.decode(audio=0):
+            at = round(float(frame.pts * frame.time_base) * 48000)
+            for piece in even.resample(frame):
+                x = piece.to_ndarray()[0]
+                if at >= 0:
+                    out[at:at + len(x)] = x[:len(out) - at]
+                at += len(x)
+    got = []
+    for t in times:
+        x = out[int((t - 0.05) * 48000):int((t + 0.05) * 48000)]
+        loud = np.sqrt(np.mean(x ** 2)) > 0.02
+        got.append(int(np.argmax(np.abs(np.fft.rfft(x * np.hanning(len(x)))))) * 10 if loud else 0)
+    return got
 
 
 def grey(image):
@@ -177,22 +209,74 @@ class VideoTests(unittest.TestCase):
         self.insert()
         self.assertIn(str(self.deck / "clip.mp4"), [p for p, _, _ in self.m.results["Demo"]["read_stats"]])
 
-    def test_clips(self):
-        self.insert()
+    def build(self):
         r = subprocess.run([sys.executable, str(ENGINE / "manimble" / "slides_render.py"), "render", "--disable_caching",
                             "slides.py", "Demo"], cwd=self.deck, capture_output=True, text=True,
                            env=dict(os.environ, COLUMNS="200"))
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
-        parts = json.loads((self.deck / "slides" / "Demo.json").read_text())["slides"]
+        return [dict(p, file=str(self.deck / p["file"])) for p in
+                json.loads((self.deck / "slides" / "Demo.json").read_text())["slides"]]
+
+    def test_clips(self):
+        self.insert()
+        parts = self.build()
         levels = []
         for p in parts:
-            with av.open(str(self.deck / p["file"])) as f:
+            with av.open(p["file"]) as f:
                 frames = [fr.to_ndarray(format="gray")[180, 320] for fr in f.decode(video=0)]
             levels.append((int(frames[0]), int(frames[-1])))
         want = [(30, 90), (90, 150), (150, 180)]
         for got, exp in zip(levels, want, strict=True):
             for g, e in zip(got, exp):
                 self.assertAlmostEqual(g, e, delta=6)
+        # 0.1 s wait, the video to 2.5, 0.4 s of text | 0.3 s of text leaving, 2.5 to 4.5, 0.1 s wait | 4.5 to the end
+        self.assertEqual(tones(parts[0]["file"], [0.5, 1.5, 2.35, 2.85]), [300, 500, 700, 0])
+        self.assertEqual(tones(parts[1]["file"], [0.15, 0.55, 1.3, 2.1]), [0, 700, 900, 1100])
+        self.assertEqual(tones(parts[2]["file"], [0.25, 1.0]), [1100, 1300])
+        for p in parts:                                 # the sound does not outlast the picture
+            with av.open(p["file"]) as f:
+                v, a = f.streams.video[0], f.streams.audio[0]
+                end = max(float(q.pts * q.time_base) for q in f.demux(v) if q.pts is not None) + 0.1    # 10 frames a second
+                self.assertAlmostEqual(float(a.duration * a.time_base), end, delta=0.05)
+
+    def test_movie_export(self):
+        from manimble import movie
+        self.insert()
+        parts = self.build()
+        image = self.deck / "still.png"
+        from PIL import Image
+        Image.new("RGB", (640, 360)).save(image)
+        clips = [{"path": parts[0]["file"], "kind": "video", "rate": 1}, {"path": str(image), "kind": "image", "rate": 1},
+                 {"path": parts[1]["file"], "kind": "video", "rate": 2}, {"path": parts[2]["file"], "kind": "video", "rate": 1}]
+        out = Path(self.tmp.name) / "out.mp4"
+        lengths = movie.write_movie(clips, (640, 360), str(out), hold=1, fps=10)
+        at = [sum(lengths[:i]) for i in range(5)]
+        self.assertEqual(tones(out, [0.5, 1.5, at[1] - 0.5, at[1] + 0.5, at[2] + 0.28, at[2] + 0.65, at[3] - 0.5,
+                                     at[3] + 0.25, at[3] + 1.0, at[4] - 0.5]),
+                         [300, 500, 0, 0, 700, 900, 0, 1100, 1300, 0])
+
+    def test_sound_off_and_on(self):
+        from manimble import video
+        self.insert()
+        self.assertIs(self.video()[1]["video"]["sound"], True)
+        pauses = [dict(p, id=i) for i, p in enumerate(self.video()[1]["video"]["pauses"])]
+        for on in (False, True):
+            r = video.set_pauses(self.m, {"scene": "Demo", "oid": self.video()[0], "pauses": pauses, "sound": on})
+            self.assertTrue(r.get("ok"), r)
+            self.assertIs(self.video()[1]["video"]["sound"], on)
+            self.assertIn(f'Video("clip.mp4", sound={on})', self.code())
+            self.assertEqual(tones(self.build()[0]["file"], [0.5]), [300] if on else None)
+
+    def test_file_without_sound(self):
+        make_clip(self.deck / "clip.mp4", sound=False)
+        self.insert()
+        self.assertIsNone(self.video()[1]["video"]["sound"])
+        self.assertIsNone(tones(self.build()[0]["file"], [0.5]))
+
+    def test_speed(self):
+        self.insert()
+        (self.deck / "slides.py").write_text(self.code().replace("play_to(2.5)", "play_to(2.5, speed=2.5)"))
+        self.assertEqual(tones(self.build()[0]["file"], [0.3, 0.7, 1.0, 1.3]), [300, 500, 700, 0])
 
 
 if __name__ == "__main__":

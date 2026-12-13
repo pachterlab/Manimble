@@ -11,6 +11,7 @@ struct VideoPause: Decodable {
 struct VideoInfo: Decodable {
     var path: String?
     var duration: Double?
+    var sound: Bool?                 // whether its sound plays; nil: the file has none
     var pauses: [VideoPause]?        // nil: its parts are written in a way only the source can change
 }
 
@@ -57,6 +58,7 @@ final class VideoSheet: NSObject, NSTextFieldDelegate {
     struct Choice {
         var pauses: [[String: Any]]
         var aspect: Double
+        var sound: Bool?             // nil: the file has none
     }
 
     private final class Row {
@@ -77,6 +79,8 @@ final class VideoSheet: NSObject, NSTextFieldDelegate {
     private let empty = NSTextField(wrappingLabelWithString: "No pauses yet. Play the video or drag along the bar, then click Pause Here "
                                     + "where the slide should wait for a click.")
     private lazy var playButton = button("play.fill", "Play or stop (space)", #selector(togglePlay))
+    private let soundBox = NSButton(checkboxWithTitle: "Play its sound", target: nil, action: nil)
+    private let hasSound: Bool
     private var rows: [Row] = []
     private var observer: Any?
     private var time = 0.0
@@ -87,26 +91,31 @@ final class VideoSheet: NSObject, NSTextFieldDelegate {
     static let gap = 0.05                // seconds between two pauses, as in the engine (video.MIN_GAP)
 
     /// nil when the file has no video macOS can play.
-    static func make(url: URL, pauses: [VideoPause], editing: Bool, apply: @escaping (Choice) -> Void) async -> VideoSheet? {
+    static func make(url: URL, pauses: [VideoPause], sound: Bool = true, editing: Bool, apply: @escaping (Choice) -> Void) async -> VideoSheet? {
         let asset = AVURLAsset(url: url)
         guard let length = try? await asset.load(.duration), length.seconds.isFinite, length.seconds > 0,
               let track = try? await asset.loadTracks(withMediaType: .video).first,
               let (size, turn) = try? await track.load(.naturalSize, .preferredTransform) else { return nil }
         let shown = size.applying(turn)
+        let loud = (try? await asset.loadTracks(withMediaType: .audio).isEmpty) == false
         guard shown.width != 0, shown.height != 0 else { return nil }
         return await MainActor.run {
             VideoSheet(asset: asset, name: url.lastPathComponent, duration: length.seconds, aspect: Double(abs(shown.width / shown.height)),
-                       pauses: pauses, editing: editing, apply: apply)
+                       pauses: pauses, hasSound: loud, sound: sound, editing: editing, apply: apply)
         }
     }
 
-    private init(asset: AVAsset, name: String, duration: Double, aspect: Double, pauses: [VideoPause], editing: Bool,
+    private init(asset: AVAsset, name: String, duration: Double, aspect: Double, pauses: [VideoPause], hasSound: Bool, sound: Bool, editing: Bool,
                  apply: @escaping (Choice) -> Void) {
         player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
         layer = AVPlayerLayer(player: player)
-        self.duration = duration; self.aspect = aspect; self.apply = apply
+        self.duration = duration; self.aspect = aspect; self.apply = apply; self.hasSound = hasSound
         super.init()
         player.actionAtItemEnd = .pause
+        soundBox.state = hasSound && sound ? .on : .off; soundBox.isEnabled = hasSound
+        soundBox.toolTip = hasSound ? "Off: the slide plays the video silently" : "This video has no sound"
+        soundBox.target = self; soundBox.action = #selector(soundToggled)
+        soundToggled()
         window.title = editing ? "Edit video pauses" : "Insert video"
 
         screen.wantsLayer = true
@@ -128,7 +137,7 @@ final class VideoSheet: NSObject, NSTextFieldDelegate {
         add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil); add.imagePosition = .imageLeading
         add.toolTip = "The slide waits for a click at the time shown, and text can come up there"
         let controls = NSStackView(views: [playButton, button("backward.frame.fill", "Back a little", #selector(stepBack)),
-                                           button("forward.frame.fill", "Forward a little", #selector(stepForward)), clock, NSView(), add])
+                                           button("forward.frame.fill", "Forward a little", #selector(stepForward)), clock, NSView(), soundBox, add])
         controls.spacing = 8
 
         list.orientation = .vertical; list.alignment = .leading; list.spacing = 6
@@ -144,7 +153,7 @@ final class VideoSheet: NSObject, NSTextFieldDelegate {
         let ok = NSButton(title: editing ? "Apply" : "Insert", target: self, action: #selector(applyPressed))
         ok.keyEquivalent = "\r"; ok.keyEquivalentModifierMask = .command; ok.toolTip = "⌘↩"
         ok.bezelColor = .controlAccentColor
-        let hint = NSTextField(labelWithString: "\(name)  ·  each pause is a build of the slide  ·  the slide plays it without sound")
+        let hint = NSTextField(labelWithString: "\(name)  ·  each pause is a build of the slide")
         hint.font = .systemFont(ofSize: 11); hint.textColor = .secondaryLabelColor; hint.lineBreakMode = .byTruncatingMiddle
         hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let foot = NSStackView(views: [hint, NSView(), cancel, ok]); foot.spacing = 8
@@ -226,6 +235,7 @@ final class VideoSheet: NSObject, NSTextFieldDelegate {
         player.play()
         refresh()
     }
+    @objc private func soundToggled() { player.isMuted = soundBox.state != .on }
     @objc private func stepBack() { player.pause(); go(to: time - 0.1) }
     @objc private func stepForward() { player.pause(); go(to: time + 0.1) }
 
@@ -297,7 +307,7 @@ final class VideoSheet: NSObject, NSTextFieldDelegate {
             var p: [String: Any] = ["time": r.time, "text": r.field.stringValue]
             if let i = r.id { p["id"] = i }
             return p
-        }, aspect: aspect)
+        }, aspect: aspect, sound: hasSound ? soundBox.state == .on : nil)
         window.sheetParent?.endSheet(window, returnCode: .OK)
         apply(choice)
     }
@@ -357,7 +367,7 @@ extension MainController {
             do { try await Task.detached { try FileManager.default.copyItem(at: u, to: to) }.value }
             catch { self.alert("Could not copy the video", "\(error.localizedDescription)"); return }
             let r = try? await self.engine.call("insert_video", ["scene": name, "stop": ctx.stop, "file": to.lastPathComponent,
-                                                                 "aspect": choice.aspect, "pauses": choice.pauses], as: SlideResult.self)
+                                                                 "aspect": choice.aspect, "pauses": choice.pauses, "sound": choice.sound ?? true], as: SlideResult.self)
             guard let res = r, res.ok == true else {
                 try? fm.removeItem(at: to)
                 self.toast(r?.error ?? "could not insert the video", error: true); return
@@ -385,13 +395,14 @@ extension MainController {
             toast("This video’s parts are written by hand: change its play_to() calls in the source", error: true); return
         }
         Task { @MainActor in
-            let sheet = await VideoSheet.make(url: URL(fileURLWithPath: path), pauses: pauses, editing: true) { [weak self] c in
+            let sheet = await VideoSheet.make(url: URL(fileURLWithPath: path), pauses: pauses, sound: v.sound ?? true, editing: true) { [weak self] c in
                 guard let self = self, self.sceneName == name else { return }
                 self.submit { [weak self] in
                     guard let self = self else { return }
                     self.busy += 1
                     defer { self.busy -= 1 }
                     var req: [String: Any] = ["scene": name, "oid": oid, "stop": 0, "pauses": c.pauses]
+                    if let s = c.sound { req["sound"] = s }
                     if let ctx = self.submitContext, ctx.scene == name {
                         req["stop"] = ctx.stop
                         if let seen = ctx.seen { req["seen"] = seen }
@@ -400,7 +411,7 @@ extension MainController {
                     guard let res = r, res.ok == true else { self.toast(r?.error ?? "could not change the pauses", error: true); return }
                     if res.message == "no change" { return }
                     await self.showVideoEdit(res, name)
-                    self.toast("Changed the video’s pauses — ⌘Z to undo")
+                    self.toast("Changed the video — ⌘Z to undo")
                 }
             }
             guard let sheet = sheet else { toast("macOS can’t play this video, so its pauses can only be changed in the source", error: true); return }
@@ -417,6 +428,7 @@ extension MainController {
         let n = o.video?.pauses?.count
         let note = NSTextField(wrappingLabelWithString: n.map { $0 == 0 ? "Plays through without pausing." : "Pauses \($0) time\($0 == 1 ? "" : "s"); each pause is a build." }
                                ?? "Its parts are written by hand; change its play_to() calls in the source.")
+        if let s = o.video?.sound { note.stringValue += s ? " Its sound plays." : " Its sound is off." } else { note.stringValue += " It has no sound." }
         note.textColor = .secondaryLabelColor; note.font = Theme.font(11); width(note)
         return [label("File"), file, edit, note]
     }
@@ -436,7 +448,7 @@ extension MainController {
         func state() -> String {
             let v = scene?.objects?.first { $0.value.kind == "video" }
             return "builds \(scene?.stops?.count ?? 0), at \(stopIndex), selection \(selection.map(String.init) ?? "nil"), video \(v?.key ?? "none"): "
-                + (v?.value.video?.pauses?.map { "\($0.time) \($0.text)" }.joined(separator: " | ") ?? "-")
+                + (v?.value.video?.pauses?.map { "\($0.time) \($0.text)" }.joined(separator: " | ") ?? "-") + ", sound \(v?.value.video?.sound.map(String.init) ?? "none")"
         }
         Task { @MainActor in
             await wait(1)
@@ -460,6 +472,20 @@ extension MainController {
             await queueTail?.value
             await wait(1)
             log("changed: \(state())")
+            presentFromBeginning()                       // the show, with the clips' sound (muted here)
+            for _ in 0..<240 where animatedPlayer?.livePlayer?.currentItem == nil { await wait(0.5) }
+            if let p = animatedPlayer, let live = p.livePlayer, let item = live.currentItem {
+                log("show: muted \(live.isMuted)"); live.isMuted = true
+                let tracks = (try? await item.asset.loadTracks(withMediaType: .audio))?.count ?? -1
+                log("sound tracks \(tracks)")
+                for i in 0..<4 {
+                    p.livePlayer?.isMuted = true
+                    for _ in 0..<100 where !p.isSettled { await wait(0.1) }
+                    log(p.debugState)
+                    if i < 3 { p.next(); await wait(0.5) }
+                }
+                p.exit()
+            } else { log("no show") }
             log("done")
         }
     }

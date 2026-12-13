@@ -1173,6 +1173,8 @@ def render(req):
             if m._sl_kind not in ("image", "video") else None,
             "path": picture_path(m) if m._sl_kind == "image" else m.video_path if m._sl_kind == "video" else None,
             "duration": float(m.duration) if m._sl_kind == "video" else None,
+            "sound": (bool(getattr(m, "sound", False)) if getattr(m, "has_sound", False) else None)
+            if m._sl_kind == "video" else None,       # None: the file has none
             "rotation": rotation_deg(m),
             "dims": dims_px(m),
             "frames": m._sl_frames,

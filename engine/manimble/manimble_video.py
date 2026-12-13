@@ -6,12 +6,18 @@
     self.next_slide()                    # ... until the presenter clicks
     self.play(clip.play_to_end())
 
-Plain Manim code (it reads the file with PyAV, which Manim installs); edit it as you like. The sound is not played.
+Plain Manim code (it reads the file with PyAV, which Manim installs); edit it as you like. Manim Slides' clips are
+silent, so each part's sound is added to the clips once they are written (`_add_sound`); `Video(..., sound=False)` plays
+without it.
 """
 
+import json
+import os
+from fractions import Fraction
 from pathlib import Path
 
 import av
+import av.filter
 import numpy as np
 from manim import Animation, Camera, ImageMobject, config, linear
 from PIL import Image
@@ -36,6 +42,7 @@ class _Reader:
             self.duration = float(self.stream.duration * self.base)
         else:
             self.duration = (self.file.duration or 0) / av.time_base
+        self.has_sound = bool(self.file.streams.audio)
         self.now = self.next = None
         self.shown = (None, None)
         self._seek(0)
@@ -74,14 +81,20 @@ class _Reader:
 class Video(ImageMobject):
     """A video file as a picture of the frame it is at. `path` is relative to the deck's folder."""
 
-    def __init__(self, path, **kwargs):
+    def __init__(self, path, sound=True, **kwargs):
         self.video_path = str(Path(__file__).resolve().parent / path)
+        self.sound = sound
         self.time = 0.0
         super().__init__(_Reader.of(self.video_path).at(0.0), **kwargs)
 
     @property
     def duration(self):
         return _Reader.of(self.video_path).duration
+
+    @property
+    def has_sound(self):
+        """Whether the file has sound in it."""
+        return _Reader.of(self.video_path).has_sound
 
     def go_to(self, time):
         """Show the frame at `time` seconds."""
@@ -126,12 +139,150 @@ class Video(ImageMobject):
 
 class PlayVideo(Animation):
     def __init__(self, video, end, speed=1.0):
-        self.begin_at, self.end_at = video.time, end
+        self.begin_at, self.end_at, self.speed = video.time, end, speed
         run_time = max((end - video.time) / speed, 1 / config.frame_rate)
         super().__init__(video, run_time=run_time, rate_func=linear)
 
+    def _setup_scene(self, scene):
+        super()._setup_scene(scene)
+        if self.mobject.sound and self.mobject.has_sound:
+            _note_sound(scene, self)
+
     def interpolate_mobject(self, alpha):
         self.mobject.go_to(self.begin_at + alpha * (self.end_at - self.begin_at))
+
+
+# ---------------------------------------------------------------- sound
+RATE = 48000                # samples a second, in stereo
+
+
+def _note_sound(scene, part):
+    """Remember that the animation about to play has sound, and add it when Manim Slides has written the clips."""
+    if not hasattr(scene, "_save_slides") or scene._base_slide_config.skip_animations:
+        return                                       # the editor's preview, or a plain Manim Scene
+    if not hasattr(scene, "_video_parts"):
+        scene._video_parts = []
+        save = scene._save_slides
+
+        def save_with_sound(*args, **kwargs):
+            save(*args, **kwargs)
+            _add_sound(scene)
+
+        scene._save_slides = save_with_sound
+    scene._video_parts.append((scene._current_animation, part.mobject.video_path, part.begin_at, part.end_at, part.speed))
+
+
+def _frame_times(path):
+    """When each picture of a clip comes up, in seconds, and when the last one ends."""
+    with av.open(str(path)) as f:
+        s = f.streams.video[0]
+        times = sorted(float(p.pts * s.time_base) for p in f.demux(s) if p.pts is not None)
+        end = float(s.duration * s.time_base) if s.duration else 0.0
+        return times + [max(end, times[-1] + 1 / float(s.average_rate or 30))] if times else [0.0]
+
+
+def _add_sound(scene):
+    """Give each clip with a part of a video in it that part's sound."""
+    clips = json.loads((scene._output_folder / f"{scene}.json").read_text(encoding="utf-8"))["slides"]
+    written = [s for s in scene._slides if not s.skip_animations]
+    skipped = scene._start_at_animation_number or 0
+    animations = scene._partial_movie_files
+    for slide, clip in zip(written, clips):
+        if slide.src:
+            continue
+        first, last = slide.start_animation, slide.end_animation
+        parts = [(i - skipped, *part) for i, *part in scene._video_parts if first <= i - skipped < last]
+        if not parts:
+            continue
+        # from the clip itself, by counting pictures: joining the animations can shift them a little
+        times = _frame_times(clip["file"])
+        starts, n = {}, 0
+        for i in range(first, last):
+            starts[i] = times[min(n, len(times) - 1)]
+            n += len(_frame_times(animations[i])) - 1
+        track = np.zeros((2, round(times[-1] * RATE)), np.float32)
+        for i, path, begin, end, speed in parts:
+            at = round(starts[i] * RATE)
+            sound = _sound(path, begin, end, speed)[:, :track.shape[1] - at]
+            track[:, at:at + sound.shape[1]] += sound
+        _write_sound(Path(clip["file"]), np.clip(track, -1, 1))
+
+
+def _sound(path, begin, end, speed):
+    """The sound of a file from `begin` to `end` seconds, as (2, samples) floats; its pitch stays at any `speed`."""
+    with av.open(path) as f:
+        stream, picture = f.streams.audio[0], f.streams.video[0]
+        zero = float((picture.start_time or 0) * picture.time_base)
+        out = np.zeros((2, max(round((end - begin) * RATE), 0)), np.float32)
+        even = av.AudioResampler(format="fltp", layout="stereo", rate=RATE)
+        f.seek(int(max(zero + begin - 0.5, 0) * av.time_base))
+        at = None                                    # where the next samples go: after the last ones, from the first's time
+        for frame in f.decode(stream):
+            if at is None:
+                if frame.pts is None:
+                    continue
+                at = round((float(frame.pts * frame.time_base) - zero - begin) * RATE)
+            for piece in even.resample(frame):
+                samples = piece.to_ndarray()
+                a, b = max(at, 0), min(at + samples.shape[1], out.shape[1])
+                if b > a:
+                    out[:, a:b] = samples[:, a - at:b - at]
+                at += samples.shape[1]
+            if at >= out.shape[1]:
+                break
+    if speed != 1:
+        out = _at_speed(out, speed)
+    n = min(RATE // 100, out.shape[1] // 2)          # 10 ms in and out: cutting a sound short would click
+    if n:
+        ramp = np.linspace(0, 1, n, dtype=np.float32)
+        out[:, :n] *= ramp
+        out[:, -n:] *= ramp[::-1]
+    return out
+
+
+def _at_speed(samples, speed):
+    graph = av.filter.Graph()
+    source = graph.add_abuffer(format="fltp", sample_rate=RATE, layout="stereo", time_base=Fraction(1, RATE))
+    chain = [source]
+    while speed > 2 or speed < 0.5:                  # what one atempo filter takes
+        step = 2.0 if speed > 2 else 0.5
+        chain.append(graph.add("atempo", str(step)))
+        speed /= step
+    chain += [graph.add("atempo", str(speed)), graph.add("aformat", "sample_fmts=fltp"), graph.add("abuffersink")]
+    for a, b in zip(chain, chain[1:]):
+        a.link_to(b)
+    graph.configure()
+    frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(samples), format="fltp", layout="stereo")
+    frame.sample_rate, frame.pts, frame.time_base = RATE, 0, Fraction(1, RATE)
+    graph.push(frame)
+    graph.push(None)
+    out = []
+    while True:
+        try:
+            out.append(graph.pull().to_ndarray())
+        except (av.error.BlockingIOError, av.error.EOFError):
+            return np.concatenate(out, axis=1) if out else samples[:, :0]
+
+
+def _write_sound(clip, track):
+    """Put a sound track in a clip; its pictures are copied as they are."""
+    done = clip.with_name(clip.stem + "_sound" + clip.suffix)
+    with av.open(str(clip)) as f, av.open(str(done), "w") as out:
+        picture = f.streams.video[0]
+        copy = out.add_stream_from_template(picture)
+        sound = out.add_stream("aac" if clip.suffix != ".webm" else "libopus", rate=RATE, layout="stereo")
+        sound.bit_rate = 192000
+        for packet in f.demux(picture):
+            if packet.dts is not None:
+                packet.stream = copy
+                out.mux(packet)
+        for i in range(0, track.shape[1], 1024):
+            part = np.ascontiguousarray(track[:, i:i + 1024])
+            frame = av.AudioFrame.from_ndarray(part, format="fltp", layout="stereo")
+            frame.sample_rate, frame.pts, frame.time_base = RATE, i, Fraction(1, RATE)
+            out.mux(sound.encode(frame))
+        out.mux(sound.encode())
+    os.replace(done, clip)
 
 
 if not hasattr(Camera.display_image_mobject, "draws_video"):

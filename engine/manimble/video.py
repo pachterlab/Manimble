@@ -22,7 +22,7 @@ import ast
 import textwrap
 from pathlib import Path
 
-from .srcedit import Edit, EditError, Src, _after_stmt, _assigned_name, _chain_root, _stmt_lines, fmt, is_self, play_call, py_str
+from .srcedit import Edit, EditError, Src, _after_stmt, _assigned_name, _chain_root, _stmt_lines, fmt, insert_kwarg, is_self, play_call, py_str
 
 MODULE = "manimble_video"
 FILE = MODULE + ".py"
@@ -97,7 +97,7 @@ class Timeline:
 
 def info(m, scene: dict, obj: dict) -> dict:
     """What the editor shows for a video: its file, length, and pauses (None when the code is not laid out as above)."""
-    out = {"path": obj.get("path"), "duration": obj.get("duration"), "pauses": None}
+    out = {"path": obj.get("path"), "duration": obj.get("duration"), "sound": obj.get("sound"), "pauses": None}
     try:
         t = Timeline(m, scene, obj)
         if t.ok and t.end is not None:
@@ -211,7 +211,8 @@ def insert(m, req: dict) -> dict:
             else:
                 parts = _after_stmt(src, fn.body[-1], w.block(lines).strip())
             # the video itself goes where any insert does, so it is there from the build's first frame
-            code = f"Video({py_str(req['file'])}).set(width={fmt(width)}).move_to((0, 0, 0))"
+            silent = "" if req.get("sound", True) else ", sound=False"
+            code = f"Video({py_str(req['file'])}{silent}).set(width={fmt(width)}).move_to((0, 0, 0))"
             site = stops[k].get("site") if k < len(stops) - 1 else None
             add, _ = m.planner.plan_insert(m.scene(name), k, len(stops), code, site, **_insert_where(stops, k))
             line = f"self.add({code})  # manimble"
@@ -227,7 +228,7 @@ def insert(m, req: dict) -> dict:
 def set_pauses(m, req: dict) -> dict:
     """Change the pauses of the video `oid`: `pauses` is the whole new list, [{time, text, id?}], where `id` is the
     place of a pause it already has (its build, and what was added to it, stays); the others are new, and a pause
-    that is not listed goes, with its text."""
+    that is not listed goes, with its text. `sound` (true or false) turns the video's sound on or off."""
     with m.edit_lock:
         m._settle()
         name = req["scene"]
@@ -245,11 +246,22 @@ def set_pauses(m, req: dict) -> dict:
             if not t.ok or t.end is None:
                 raise EditError("its play_to() calls are not a plain list in construct(); change them in the source")
             edits = _pause_edits(m, t, _clean(req.get("pauses")))
+            if req.get("sound") is not None and obj.get("sound") is not None and bool(req["sound"]) != obj["sound"]:
+                edits += _sound_edits(m, obj, bool(req["sound"]))
         except (EditError, KeyError, ValueError) as exc:
             return {"ok": False, "error": f"The pauses cannot be changed: {exc}"}
         if not edits:
             return {"ok": True, "message": "no change"}
-        return _finish(m, name, edits, "change the video's pauses", int(req.get("stop", 0)))
+        return _finish(m, name, edits, "change the video", int(req.get("stop", 0)))
+
+
+def _sound_edits(m, obj: dict, on: bool) -> list[Edit]:
+    src, call, _, _ = m.planner._creation(obj)
+    kw = next((k for k in call.keywords if k.arg == "sound"), None)
+    if kw is not None:
+        a, b = src.span(kw.value)
+        return [Edit(src.rel, a, b, str(on))]
+    return [insert_kwarg(src, call, "sound", str(on))]
 
 
 def _pause_edits(m, t: Timeline, want: list[dict]) -> list[Edit]:

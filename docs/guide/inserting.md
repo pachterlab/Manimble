@@ -80,16 +80,17 @@ build: the video holds its frame until you click, then plays on to the next paus
 1. Choose the video (MP4 or MOV).
 2. Play it, or drag along the bar, and click **Pause Here** where the slide should wait. Type the text to show there, or
    leave it empty. Playing the video in this window stops at each pause, as the show does.
-3. Click **Insert**. The file is copied into the deck folder.
+3. Untick **Play its sound** to show the video silently.
+4. Click **Insert**. The file is copied into the deck folder.
 
 On an empty slide the video fills the frame; next to other things it starts out smaller. Move and resize it like a
 picture. The text of a pause is an ordinary text object on its build: move it, restyle it, or insert more objects there,
 and they appear once the video has stopped. The text fades out when the video plays on.
 
-To add, move or remove pauses later, double-click the video, or select it and click **Edit Pauses…** in the inspector.
+To add, move or remove pauses, or turn the sound on or off later, double-click the video, or select it and click **Edit Pauses…** in the inspector.
 
-Turn on **Play ▸ Show Animations** to present the video; as stills, the show has one picture per pause. A slide plays its
-video without sound. Long videos take a while to build the first time the show is played, and again when the slide
+Turn on **Play ▸ Show Animations** to present the video; as stills, the show has one picture per pause, without
+sound. The sound stops at each pause and goes on with the video. Long videos take a while to build the first time the show is played, and again when the slide
 changes. For now, videos can only be inserted in the macOS app.
 
 In the code, the video is a `Video` from `manimble_video.py`, a small module Manimble adds to the deck:

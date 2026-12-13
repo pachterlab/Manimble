@@ -44,7 +44,7 @@ manimbler --convert talk.manimble --to html --output talk.html
 ```
 
 Conversion follows `order.txt`; `--slides` takes 1-based numbers, ranges and
-slide names and keeps deck order. MP4 has no audio. `--force` replaces existing
+slide names and keeps deck order. MP4 has the sound of videos on the slides, no narration. `--force` replaces existing
 output. Run `--check` first when a package came from someone else. Keep an HTML
 export next to its `_assets` folder when sharing.
 
