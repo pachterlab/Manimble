@@ -15,7 +15,7 @@ import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
-from . import find, theme
+from . import find, theme, video
 from .core import Cancelled, Manimble
 
 _out = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")
@@ -93,6 +93,9 @@ def main():
         "insert_many": lambda a: need().insert_many(a),
         "delete_build": lambda a: need().delete_build(a),
         "new_build": lambda a: need().new_build(a),
+        "video_info": lambda a: video.file_info(a["path"]),
+        "insert_video": lambda a: video.insert(need(), a),
+        "video_pauses": lambda a: video.set_pauses(need(), a),
         "export_python": lambda a: need().export_python(a),
         "export_movie": lambda a: need().export_movie(a),
         "darkmode": lambda a: need().dark_mode(a),

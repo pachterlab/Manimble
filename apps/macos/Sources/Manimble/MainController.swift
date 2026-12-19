@@ -1299,6 +1299,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_SHOW"] != nil, !testRan { testRan = true; showTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_FIND"] != nil, !testRan { testRan = true; findTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_PLOT"] != nil, !testRan { testRan = true; plotTest() }
+        if ProcessInfo.processInfo.environment["MANIMBLE_TEST_VIDEO"] != nil, !testRan { testRan = true; videoTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_SCRIPT"] != nil, !testRan { testRan = true; scriptTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_CANCEL"] != nil, !testRan { testRan = true; cancelTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_ZOOM"] != nil, !testRan { testRan = true; zoomTest() }
@@ -2199,8 +2200,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             }
             return
         }
-        let kind = ["text": "TEXT", "tex": "FORMULA", "image": "IMAGE", "line": (o.shape ?? "LINE").uppercased(), "shape": (o.shape ?? "SHAPE").uppercased(), "table": "TABLE", "drawing": "DRAWING"][o.kind] ?? o.kind.uppercased()
-        let symbols = ["text": "textformat", "tex": "function", "image": "photo", "line": "line.diagonal", "shape": "square.on.circle", "table": "tablecells", "drawing": "scribble.variable"]
+        let kind = ["text": "TEXT", "tex": "FORMULA", "image": "IMAGE", "video": "VIDEO", "line": (o.shape ?? "LINE").uppercased(), "shape": (o.shape ?? "SHAPE").uppercased(), "table": "TABLE", "drawing": "DRAWING"][o.kind] ?? o.kind.uppercased()
+        let symbols = ["text": "textformat", "tex": "function", "image": "photo", "video": "film", "line": "line.diagonal", "shape": "square.on.circle", "table": "tablecells", "drawing": "scribble.variable"]
         inspector.addArrangedSubview(inspectorHeader(symbol: symbols[o.kind] ?? "square", title: kind.capitalized, detail: o.loc))
         inspector.addArrangedSubview(hairline())
         if o.kind == "text" {
@@ -2235,6 +2236,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         } else if o.kind == "image" {
             inspector.addArrangedSubview(label("File")); inspector.addArrangedSubview(NSTextField(labelWithString: o.image ?? ""))
             borderRow(o)
+        } else if o.kind == "video" {
+            for v in videoRows(o, width) { inspector.addArrangedSubview(v) }
         } else if o.kind == "drawing" {
             let n = NSTextField(wrappingLabelWithString: "\(o.value.capitalized) made by one line of code, kept together: drag to move it, "
                                 + "drag a corner to resize it. Change anything else in the source.")
@@ -2320,7 +2323,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         row([field("Width", dims[0], #selector(wCommitted(_:))), field("Height", dims[1], #selector(hCommitted(_:)))])
         if o.kind != "line" {
             var views: [NSView] = [field("Rotation (°)", o.rotation ?? 0, #selector(rotationCommitted(_:)), decimals: 1)]
-            if o.kind == "image" || o.kind == "shape" {
+            if o.kind == "image" || o.kind == "video" || o.kind == "shape" {
                 let lock = NSButton(checkboxWithTitle: "Keep aspect ratio", target: self, action: #selector(aspectToggled(_:)))
                 lock.state = aspectLocked ? .on : .off; lock.font = Theme.font(11)
                 lock.toolTip = "Off: width and height stretch the picture or shape independently"
@@ -2348,7 +2351,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     /// otherwise a stretch of that dimension alone.
     func commitDimension(width: Double? = nil, height: Double? = nil) {
         guard let s = selection, let o = objInfo, let (w, h) = currentDims(s) else { return }
-        let stretch = !aspectLocked && (o.kind == "image" || o.kind == "shape")
+        let stretch = !aspectLocked && (o.kind == "image" || o.kind == "video" || o.kind == "shape")
         if !stretch {
             if let v = width, v > 0 { commitResize(s, v / w) } else if let v = height, v > 0 { commitResize(s, v / h) }
             return
@@ -2734,6 +2737,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         guard let o = scene?.objects?[String(oid)] else { return }
         if o.kind == "tex" { openLatex(oid) }
         else if plotOf(oid) != nil { editPlot(oid) }
+        else if o.kind == "video" { editVideoPauses(oid) }
         else if o.kind == "text", o.textOk == true {
             if !beginInlineText(oid, o, at: at) { textField?.beginEditing() }
         }
@@ -2824,6 +2828,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     // MARK: LaTeX sheet
 
     var latexSheet: LatexSheet?
+    var videoSheet: VideoSheet?
     var biocartoonPane: BioCartoonPane?
     var backgroundSheet: BackgroundSheet?
     var themeSheet: ThemeSheet?
@@ -3623,7 +3628,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             item.state = showUnusedSlides ? .on : .off
             return workspace != nil
         case #selector(playFromCurrent), #selector(insertTextPressed), #selector(insertFormulaPressed), #selector(insertTablePressed),
-             #selector(insertImagePressed), #selector(insertPythonPlotPressed), #selector(insertShapePressed(_:)), #selector(formatBackground), #selector(showBioCartoon):
+             #selector(insertImagePressed), #selector(insertVideoPressed), #selector(insertPythonPlotPressed), #selector(insertShapePressed(_:)), #selector(formatBackground), #selector(showBioCartoon):
             return sceneName != nil && player == nil
         case #selector(playCurrentSlideAnimations): return sceneName != nil && sourceDraft == nil && player == nil && previewScene == nil
         case #selector(toggleTerminal):

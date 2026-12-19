@@ -83,7 +83,7 @@ public sealed partial class SlideCanvas : Border
     /// Objects with a ▶ badge on hover (Python plots, to run their code again), and its click.
     public Func<int, bool>? HasCornerAction;
     public event Action<int>? CornerAction;
-    /// A double-click on an object that is not text or a table (a Python plot opens its editor).
+    /// A double-click on an object that is not text or a table (a Python plot opens its editor, a video its pauses).
     public event Action<int>? ObjectDoubleClicked;
     /// Text typed into an empty layout placeholder.
     public event Action<Placeholder, string>? PlaceholderCommitted;
@@ -502,7 +502,7 @@ public sealed partial class SlideCanvas : Border
     bool KeepsPictures(StopInfo? st) => st != null && Images.View != ColorView.Normal && !Images.RecolorImages
                                         && st.Sprites.Any(sp => IsPicture(sp.Oid));
 
-    bool IsPicture(int oid) => Scene?.Obj(oid)?.Kind == "image";
+    bool IsPicture(int oid) => Scene?.Obj(oid)?.Kind is "image" or "video";
 
     public void Redraw()
     {
@@ -828,7 +828,7 @@ public sealed partial class SlideCanvas : Border
     bool Wrappable(int oid) => Scene?.Obj(oid) is { Kind: "text" } o && o.TextOk != false && o.Shared == null && editingOid != oid;
 
     /// A picture or shape: its side handles stretch it (as in PowerPoint), its corners keep its proportions.
-    bool Stretchable(int oid) => Scene?.Obj(oid) is { Kind: "image" or "shape" };
+    bool Stretchable(int oid) => Scene?.Obj(oid) is { Kind: "image" or "video" or "shape" };
 
     /// The middles of a picture's left, right, top and bottom sides (handles 30 to 33).
     static Point[] StretchHandles(Rect b) => new[]
@@ -923,7 +923,7 @@ public sealed partial class SlideCanvas : Border
         {
             // a double-click retypes text and formulas; on anything else it is an ordinary press (a quick drag)
             if (hit is int h && Scene?.Obj(h) is { } o && (o.IsText || o.Kind == "table")) { BeginTextEdit(h, p); return; }
-            if (hit is int dh && HasCornerAction?.Invoke(dh) == true) { Select(new[] { dh }); ObjectDoubleClicked?.Invoke(dh); return; }
+            if (hit is int dh && (Scene?.Obj(dh)?.Kind == "video" || HasCornerAction?.Invoke(dh) == true)) { Select(new[] { dh }); ObjectDoubleClicked?.Invoke(dh); return; }
             if (hit == null && PlaceholderAt(p) is { } ph) { BeginPlaceholderEdit(ph); return; }
         }
         if (hit is int oid)

@@ -61,7 +61,7 @@ The Save panel asks for:
 | Frame rate | Frames per second |
 | Export with script | Includes the deck's [script](../presenting/scripted.md): narration as the soundtrack and the pointer drawn over the slides |
 
-Without a script the movie has no sound. Loops play once, and builds that continue automatically pause for the hold
+The movie has the sound of the [videos](../guide/inserting.md#videos) on its slides; a script's narration goes on top. Loops play once, and builds that continue automatically pause for the hold
 like any other. Exporting at a resolution other than the one in **Play ▸ Animation Resolution** builds the slides
 again at that size.
 

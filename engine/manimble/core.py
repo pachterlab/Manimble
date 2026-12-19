@@ -20,6 +20,7 @@ import time
 import traceback
 from pathlib import Path
 
+from . import video
 from .srcedit import (BLANK_CELLS, BOX_PAD, EditError, Planner, Project, Src, _stmt_lines, box_tag, ensure_helpers, fmt, py_str, py_tex,
                       CHAR_STYLES, insert_kwarg, map_ranges, t2_literals, remove_kwargs, unwrap_soft, vec_expr, wrap_soft)
 
@@ -972,6 +973,8 @@ class Manimble:
                 info["border"] = self.planner.border_of(o)
                 if o.get("path"):
                     info["imagePath"] = o["path"]
+            elif o["kind"] == "video":
+                info["video"] = video.info(self, self.scene(name), o)
             else:
                 info["shape"] = o["value"]
                 if o["kind"] == "line" and named:
@@ -3156,7 +3159,7 @@ class Manimble:
                     continue
                 pages[st["png"]] = [[round(v[1] / pw, 5), round(v[2] / ph, 5), round(v[3] / pw, 5), round(v[4] / ph, 5)]
                                     for v in st.get("visible", [])
-                                    if (objs.get(str(int(v[0]))) or {}).get("kind") == "image"]
+                                    if (objs.get(str(int(v[0]))) or {}).get("kind") in ("image", "video")]
             last = next((st["png"] for st in reversed(data["stops"]) if st.get("png")), None)
             if last:
                 pages["thumb.jpg"] = pages[last]

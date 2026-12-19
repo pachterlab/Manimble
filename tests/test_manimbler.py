@@ -1,6 +1,7 @@
 """End-to-end checks for the portable-project movie converter."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,7 @@ class ManimblerTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
-    def make_package(self, *, missing_video=False):
+    def make_package(self, *, missing_video=False, sound=None):
         package = self.root / "demo.manimble"
         with zipfile.ZipFile(package, "w") as archive:
             archive.writestr("demo/manimble-project.json", json.dumps({
@@ -44,7 +45,8 @@ class ManimblerTests(unittest.TestCase):
                 subprocess.run([
                     FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                     "-f", "lavfi", "-i", f"color=c={color}:s=160x90:r=10:d=0.4",
-                    "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
+                    *(["-f", "lavfi", "-i", "sine=frequency=440:duration=0.4", "-c:a", "aac"] if sound == scene else ["-an"]),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
                 ], check=True)
                 archive.write(path, f"demo/deck/{video}")
         return package
@@ -80,6 +82,21 @@ class ManimblerTests(unittest.TestCase):
         blue = self.pixel(movie, 0.8)
         self.assertGreater(blue[2], blue[0] + 100)
         self.assertGreater(red[0], red[2] + 100)
+
+    def loudness(self, movie, start, length):
+        out = subprocess.run([FFMPEG, "-hide_banner", "-nostdin", "-ss", str(start), "-t", str(length), "-i", str(movie),
+                              "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
+        return float(re.search(r"mean_volume: (\S+) dB", out)[1])
+
+    def test_sound_of_a_clip_stays_with_its_build(self):
+        package = self.make_package(sound="Blue")
+        movie = self.root / "movie.mp4"
+        result = self.run_command("--convert", package, "-o", movie, "--hold", "0.4", "--fps", "10")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Red (silent) 0.2 s and its hold to 0.6, Blue's tone to 1.0, then its hold
+        self.assertLess(self.loudness(movie, 0.1, 0.4), -60)
+        self.assertGreater(self.loudness(movie, 0.7, 0.2), -40)
+        self.assertLess(self.loudness(movie, 1.1, 0.2), -60)
 
     def test_missing_build_fails_without_writing_output(self):
         package = self.make_package(missing_video=True)

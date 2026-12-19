@@ -229,8 +229,12 @@ _pos_cache: dict = {}
 _building = {"on": False}
 
 
+VIDEO_MODULE = os.path.join(DECK, "manimble_video.py")      # the deck's Video class (video.py writes it)
+
+
 def in_project(filename: str) -> bool:
-    return filename.startswith(DECK + os.sep)
+    # what happens inside the Video class is like what happens inside manim: the slide's call of it counts
+    return filename.startswith(DECK + os.sep) and filename != VIDEO_MODULE
 
 
 def frame_pos(f):
@@ -414,6 +418,9 @@ def _track(kind, cls, value_of, only=None):
         orig_init(self, *a, **k)
         try:
             caller = sys._getframe(1)
+            video = kind == "image" and caller.f_code.co_filename == VIDEO_MODULE
+            if video:                  # Video.__init__ calling ImageMobject's
+                caller = caller.f_back
             # Only objects constructed directly by deck code are editable.
             if not in_project(caller.f_code.co_filename):
                 return
@@ -433,9 +440,9 @@ def _track(kind, cls, value_of, only=None):
             if only is not None and not only(self, source_line):
                 return
             self._sl_id = len(TRACKED)
-            self._sl_kind = kind
+            self._sl_kind = "video" if video else kind
             self._sl_frames = stack
-            self._sl_value = value_of(self, a, k)
+            self._sl_value = os.path.basename(self.video_path) if video else value_of(self, a, k)
             self._sl_born = next(SEQ)
             fs = text_attr(self, "font_size") if kind in ("text", "tex") else None
             self._sl_font0 = float(fs) if fs is not None else None
@@ -747,7 +754,7 @@ class Slide(Scene):
                 bulk.setdefault(at, []).append(m)
                 continue          # data-point style bulk objects are not individually editable: one drawing, below
             try:
-                if m._sl_kind != "image" and max_opacity(m) < 0.03:
+                if m._sl_kind not in ("image", "video") and max_opacity(m) < 0.03:
                     continue
                 x0, x1 = m.get_left()[0], m.get_right()[0]
                 y0, y1 = m.get_top()[1], m.get_bottom()[1]
@@ -1162,8 +1169,12 @@ def render(req):
             "weight": text_attr(m, "weight") if m._sl_kind == "text" else None,
             "slant": text_attr(m, "slant") if m._sl_kind == "text" else None,
             **(char_styles(m) if m._sl_kind == "text" else {}),
-            "color": (hexcolor(m) if m._sl_kind in ("text", "tex") else shape_color(m)) if m._sl_kind != "image" else None,
-            "path": picture_path(m) if m._sl_kind == "image" else None,
+            "color": (hexcolor(m) if m._sl_kind in ("text", "tex") else shape_color(m))
+            if m._sl_kind not in ("image", "video") else None,
+            "path": picture_path(m) if m._sl_kind == "image" else m.video_path if m._sl_kind == "video" else None,
+            "duration": float(m.duration) if m._sl_kind == "video" else None,
+            "sound": (bool(getattr(m, "sound", False)) if getattr(m, "has_sound", False) else None)
+            if m._sl_kind == "video" else None,       # None: the file has none
             "rotation": rotation_deg(m),
             "dims": dims_px(m),
             "frames": m._sl_frames,

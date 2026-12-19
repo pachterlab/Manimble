@@ -250,6 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             { let i = item("Word Table…", #selector(MainController.insertTablePressed), "", []); i.representedObject = "word"; return i }(),
             { let i = item("Math Table…", #selector(MainController.insertTablePressed), "", []); i.representedObject = "math"; return i }(),
             item("Image…", #selector(MainController.insertImagePressed), "i", [.command, .shift]),
+            item("Video…", #selector(MainController.insertVideoPressed), "", []),
             item("Python Plot…", #selector(MainController.insertPythonPlotPressed), "", []),
             item("Extract Elements from Image…", #selector(MainController.extractElementsPressed), "", []),
             .separator(),
