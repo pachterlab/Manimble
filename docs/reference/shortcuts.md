@@ -94,6 +94,7 @@
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd> | Send to Back |
 | <kbd>⌘</kbd><kbd>G</kbd> | Group |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>G</kbd> | Ungroup |
+| <kbd>⌃</kbd><kbd>⌘</kbd><kbd>A</kbd> | Apply Move to Later Builds |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd> | Apply Move to All Builds (right after moving an object in one build) |
 
 ## View
@@ -133,7 +134,8 @@ duplicates the selected objects (the slide when nothing is selected), <kbd>Ctrl<
 duplicates the slide, <kbd>Ctrl</kbd><kbd>L</kbd> / <kbd>Ctrl</kbd><kbd>E</kbd> / <kbd>Ctrl</kbd><kbd>R</kbd> align
 text left / centre / right, <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>></kbd> / <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd><</kbd>
 make text bigger / smaller, and <kbd>F5</kbd> / <kbd>Shift</kbd><kbd>F5</kbd> play from the beginning / the current
-slide. <kbd>Tab</kbd>, <kbd>Home</kbd> and <kbd>End</kbd> work as on the Mac.
+slide. <kbd>Tab</kbd>, <kbd>Home</kbd> and <kbd>End</kbd> work as on the Mac. <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>A</kbd> applies a
+move to the later builds.
 
 The keys that work during a show are listed in [Playing a presentation](../presenting/playing.md#keys-during-a-show).
 In Presenter View, <kbd>R</kbd> resets the timer (instead of replaying the build) and <kbd>F</kbd> turns Feedback

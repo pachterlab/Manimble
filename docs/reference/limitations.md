@@ -8,8 +8,10 @@ Manimble can't do yet, and the cases where it behaves differently from a convent
 - **Objects made in loops.** An object positioned by a loop together with `arrange()` (for example, a list built in a
   comprehension) can be retyped but not moved on its own. A line made in a loop moves every copy. More than twelve
   objects made by the same line, such as the dots of a scatter plot, can't be edited one by one.
-- **Computed text.** Text produced by computation, such as an f-string, can't be retyped on the canvas; edit it in the
-  source pane.
+- **Computed text.** Retyping a text that a helper makes from a longer string changes that piece of the string. In an
+  f-string or strings joined by `+`, retyping the fixed words keeps the calculation; retyping a calculated part puts
+  the typed text in place of the calculation. Text calculated in a loop or inside a helper function can't be retyped
+  on the canvas; edit it in the source pane. Computed text can't be wrapped or styled in part.
 - **Alignment and columns** need a `Text("...")` with a plain string written in the slide itself, not text made by a
   helper function. Converting text to columns drops its per-character styles and alignment. Text with manual line
   breaks can't be justified.

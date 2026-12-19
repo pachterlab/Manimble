@@ -115,6 +115,9 @@ public partial class MainWindow : Window
     bool suppressList, suppressSource;
     int busy;
     int loadSeq;
+    int deckGeneration;             // decks opened here so far: an answer asked for before the last one is about another deck
+    bool openingDeck;
+    string? nextDeck;               // a deck asked for while another was being opened: opened next (the last one wins)
     bool closingConfirmed;
     Vector pendingNudge;
     int queuedEdits;
@@ -140,6 +143,12 @@ public partial class MainWindow : Window
             else PicturesDropped(d, p);
         };
         canvas.TextCommitted += (oid, text) => Submit(() => RunEdit(new JsonObject { ["oid"] = oid, ["op"] = "text", ["value"] = text }));
+        canvas.TextRefused += oid =>
+        {
+            if (scene?.Obj(oid) is { } o) Toast($"This text is made by the code at {o.Loc} ({o.TextNote ?? "computed"}): change it there", error: true);
+        };
+        canvas.OffersLater = OffersLater;
+        canvas.ApplyLater += ApplyMoveToLaterBuilds;
         canvas.PlaceholderCommitted += OnPlaceholderCommitted;
         canvas.SelectionChanged += RebuildInspector;
         canvas.GuidesChanged += SaveGuides;
@@ -209,6 +218,7 @@ public partial class MainWindow : Window
         pendingDeck = deck;
         if (Environment.GetEnvironmentVariable("MANIMBLE_TEST_FORMAT") is { Length: > 0 } formatDir) _ = FormatTest(formatDir);
         if (Environment.GetEnvironmentVariable("MANIMBLE_TEST_VIDEO") is { Length: > 0 } video) _ = VideoTest(video);
+        if (Environment.GetEnvironmentVariable("MANIMBLE_TEST_LATER") is { Length: > 0 } later) _ = LaterBuildsTest(later);
         await StartWithSetup(firstLaunch: true);
     }
 
@@ -319,6 +329,15 @@ public partial class MainWindow : Window
 
     async Task OpenDeck(string path)
     {
+        if (openingDeck) { nextDeck = path; return; }    // one at a time: two would mix in this window
+        openingDeck = true;
+        try { await OpenDeckNow(path); }
+        finally { openingDeck = false; }
+        if (nextDeck is { } next) { nextDeck = null; await OpenDeck(next); }
+    }
+
+    async Task OpenDeckNow(string path)
+    {
         if (!engine.IsRunning) { Toast("The engine is not running", error: true); return; }
         path = Path.GetFullPath(path);
         try
@@ -353,6 +372,12 @@ public partial class MainWindow : Window
         try { ws = new Workspace(path); }
         catch (Exception e) { Toast("Could not copy the deck: " + e.Message, error: true); return; }
         var old = workspace;
+        refreshTimer.Stop();
+        ClearDeck();                                     // nothing of the last deck stays up while this one loads
+        workspace = ws;
+        WelcomePanel.Visibility = Visibility.Collapsed;
+        canvas.ShowMessage("Opening " + Path.GetFileName(ws.Original) + "…");
+        UpdateTitle();
         Busy(+1, "Opening " + path + "…");
         try
         {
@@ -360,25 +385,21 @@ public partial class MainWindow : Window
         }
         catch (Exception e)
         {
+            // the engine let go of the last deck (its edits were saved or given up above): back to the start screen
             Busy(-1);
-            ws.Discard();
+            workspace = null;
+            ClearDeck();
+            WelcomePanel.Visibility = Visibility.Visible;
+            UpdateTitle();
+            ws.Discard(); old?.Discard();
             Toast("Could not open the deck: " + e.Message, error: true);
             return;
         }
         Busy(-1);
         old?.Discard();
-        workspace = ws;
-        state = null; scene = null; sceneName = null; shownDir = null;
         LoadGuides();
         LoadScript();
         LoadFeedback();
-        slides.Clear();
-        suppressSource = true; SourceEditor.Text = ""; suppressSource = false;
-        sourceBase = null; SourceLoc.Text = ""; SourceError.Visibility = Visibility.Collapsed;
-        NotesBox.Text = "";
-        AltTextBox.Text = "";
-        canvas.SetScene(null, 0);
-        WelcomePanel.Visibility = Visibility.Collapsed;
         FindGroup.IsEnabled = true;
         SyncPanelButtons();
         canvas.ShowMessage("Rendering…");
@@ -387,9 +408,27 @@ public partial class MainWindow : Window
         RefreshRecent();
         Toast("Opened " + ws.Original);
         await ReloadState();
+        if (state == null) await ReloadState();
+        if (state == null) { canvas.ShowMessage("The slides did not load"); Toast("The engine did not list the deck's slides", error: true); }
         if (slides.Count > 0) await SelectScene(slides[0].Name);
         refreshTimer.Start();
         UpdateTitle();
+    }
+
+    /// The window without a deck: no slides, canvas, code or notes, and no edits or previews waiting for a slide.
+    void ClearDeck()
+    {
+        deckGeneration++; loadSeq++;
+        state = null; scene = null; sceneName = null; shownDir = null; stopIndex = 0;
+        lastBuildMove = null; pendingNudge = new Vector();
+        suppressList = true; slides.Clear(); suppressList = false;
+        suppressSource = true; SourceEditor.Text = ""; suppressSource = false;
+        sourceBase = null; SourceLoc.Text = ""; SourceError.Visibility = Visibility.Collapsed;
+        NotesBox.Text = "";
+        AltTextBox.Text = "";
+        canvas.SetScene(null, 0);
+        RebuildBuilds();
+        RebuildInspector();
     }
 
     /// Unsaved edits: Save, Don't Save or Cancel. True to go on.
@@ -624,9 +663,10 @@ public partial class MainWindow : Window
     {
         if (workspace == null || !engine.IsRunning) return;
         StateInfo? st;
+        var deck = deckGeneration;
         try { st = await engine.Call<StateInfo>("state", new JsonObject { ["current"] = sceneName ?? "" }); }
         catch { return; }
-        if (st == null) return;
+        if (st == null || deck != deckGeneration) return;
         state = st;
         var rows = st.Scenes.ToList();
         if (slides.Select(s => s.Name).SequenceEqual(rows.Select(r => r.Name)))
@@ -689,7 +729,7 @@ public partial class MainWindow : Window
         Busy(+1);
         SceneData? sc;
         try { sc = await engine.Call<SceneData>("scene", new JsonObject { ["name"] = name }); }
-        catch (Exception e) { Busy(-1); if (name == sceneName) Toast("Could not load the slide: " + e.Message, error: true); return; }
+        catch (Exception e) { Busy(-1); if (name == sceneName && seq == loadSeq) Toast("Could not load the slide: " + e.Message, error: true); return; }
         Busy(-1);
         if (sc == null || name != sceneName || seq != loadSeq) return;
         if (sc.Status == "cancelled") { Toast("cancelled"); return; }
@@ -703,6 +743,7 @@ public partial class MainWindow : Window
             return;
         }
         await FollowRenumbering(name, sc);
+        if (name != sceneName || seq != loadSeq) return;
         scene = sc;
         var dir = Path.GetDirectoryName(sc.Stops[0].Png);
         shownDir = dir;
@@ -845,7 +886,7 @@ public partial class MainWindow : Window
             if (r.OneBuild == true && req["oid"] is JsonNode bo)
             {
                 lastBuildMove = (name, bo.GetValue<int>(), req["stop"]?.GetValue<int>() ?? 0);
-                msg += " · in this build only; Ctrl+Shift+A applies it to every build";
+                msg += " · for this build (Ctrl+Alt+A: later builds too, Ctrl+Shift+A: every build)";
             }
             Toast(msg);
         }
@@ -853,7 +894,13 @@ public partial class MainWindow : Window
         if (reload && req["scene"]?.GetValue<string>() == sceneName)
         {
             await LoadScene(name, keepStop: true, keepOverrides: true);
-            if (req["oid"] is JsonNode o) canvas.ClearOverride(o.GetValue<int>());
+            if (req["oid"] is JsonNode o)
+            {
+                canvas.ClearOverride(o.GetValue<int>());
+                // objects made by the same call went along with a move sent for this one alone
+                if (req["op"]?.GetValue<string>() == "move" && scene?.Obj(o.GetValue<int>())?.Site is { } site)
+                    foreach (var k in canvas.Overrides.Keys.Where(k => scene?.Obj(k)?.Site == site).ToList()) canvas.ClearOverride(k);
+            }
         }
         await ReloadState();
         return r;
@@ -874,7 +921,7 @@ public partial class MainWindow : Window
 
     void OnMoveCommitted(List<int> oids, double dx, double dy)
     {
-        var ids = oids.ToList();
+        var ids = canvas.OneEachSite(oids);
         Submit(async () =>
         {
             if (ids.Count == 1)
@@ -928,6 +975,40 @@ public partial class MainWindow : Window
         if (lastBuildMove is not { } m || m.scene != sceneName) { Toast("Move an object in one build first"); return; }
         lastBuildMove = null;
         Submit(() => RunEdit(new JsonObject { ["oid"] = m.oid, ["op"] = matching ? "spread_match" : "spread", ["scene"] = m.scene, ["stop"] = m.stop }));
+    }
+
+    /// Whether the object was moved in this build alone and later builds still have it where it was.
+    bool OffersLater(int oid) => scene != null && scene.Name == sceneName && scene.Obj(oid)?.LaterBuilds?.Contains(stopIndex) == true;
+
+    /// Arrange > Apply Move to Later Builds (Ctrl+Alt+A), the right-click menu and the button under the object: the
+    /// place the selected objects have in this build, also in the later builds that had them where they were before.
+    void ApplyMoveToLaterBuilds()
+    {
+        if (sceneName is not { } name) return;
+        var ids = canvas.Selected.ToList();
+        var stop = stopIndex;
+        Submit(async () =>
+        {
+            if (sceneName != name) return;
+            if (scene?.Optimistic == true)                  // the move itself is still being checked
+            {
+                try { await engine.Raw("settle"); } catch { }
+                await LoadScene(name, keepStop: true, keepOverrides: true);
+            }
+            bool any = false;
+            async Task All()
+            {
+                // lines of one text share its move: once the first is done the others no longer offer it
+                foreach (var id in ids)
+                {
+                    if (scene?.Name != name || scene.Obj(id)?.LaterBuilds?.Contains(stop) != true) continue;
+                    any = true;
+                    await RunEdit(new JsonObject { ["oid"] = id, ["op"] = "spread_later", ["scene"] = name, ["stop"] = stop });
+                }
+            }
+            if (ids.Count > 1) await AsOneUndoStep("Move in later builds", All); else await All();
+            if (!any) Toast("No later build has the selection where it was before a move");
+        });
     }
 
     void Nudge(double dx, double dy)
@@ -1059,6 +1140,7 @@ public partial class MainWindow : Window
     void Cut_Click(object sender, RoutedEventArgs e) => CutSelection();
     void Copy_Click(object sender, RoutedEventArgs e) { if (NavigatorFocused) CopySlide(); else CopySelection(); }
     void Paste_Click(object sender, RoutedEventArgs e) => PasteOnSlide();
+    void LaterMove_Click(object sender, RoutedEventArgs e) => ApplyMoveToLaterBuilds();
     void SpreadMove_Click(object sender, RoutedEventArgs e) => SpreadLastMove();
     void SpreadMatchingMove_Click(object sender, RoutedEventArgs e) => SpreadLastMove(true);
     void SelectAll_Click(object sender, RoutedEventArgs e) => canvas.SelectAll();
@@ -1220,7 +1302,7 @@ public partial class MainWindow : Window
             var details = new List<string> { "made at " + o.Loc };
             if (o.Shared is { } sh) details.Add($"shared {sh.Name}, used {sh.Uses}×");
             if (o.Group is int g) details.Add($"in group {g}");
-            if (o.TextOk == false && o.TextNote != null) details.Add(o.TextNote);
+            if (o.TextOk == false && o.TextNote != null) details.Add($"text made by the code ({o.TextNote}); edit it there");
             if (o.Siblings > 1) details.Add($"{o.Siblings} similar objects come from this line");
             SelDetail.Text = string.Join(" · ", details);
             SelFields.Visibility = Visibility.Visible;
@@ -1612,6 +1694,7 @@ public partial class MainWindow : Window
                 Add("Edit Pauses…", () => EditVideoPauses(video), gesture: "Enter");
             }
             m.Items.Add(new Separator());
+            if (sel.Any(OffersLater)) Add("Apply Move to Later Builds", ApplyMoveToLaterBuilds, gesture: "Ctrl+Alt+A");
             Add("Bring to Front", () => ArrangeSelection("front"), gesture: "Ctrl+Shift+]");
             Add("Bring Forward", () => ArrangeSelection("forward"), gesture: "Ctrl+]");
             Add("Send Backward", () => ArrangeSelection("backward"), gesture: "Ctrl+[");
@@ -2251,6 +2334,7 @@ public partial class MainWindow : Window
         if (ctrl && shift && key == Key.I) { InsertImage_Click(sender, e); e.Handled = true; return; }
         if (ctrl && shift && key == Key.P) { canvas.DrawTool = canvas.DrawTool == "pen" ? null : "pen"; e.Handled = true; return; }
         if (ctrl && shift && key == Key.B) { NewBuild_Click(sender, e); e.Handled = true; return; }
+        if (ctrl && !shift && key == Key.A && Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) { ApplyMoveToLaterBuilds(); e.Handled = true; return; }
         if (ctrl && shift && key == Key.A) { SpreadLastMove(Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)); e.Handled = true; return; }
         if (ctrl && !shift && key == Key.C) { if (NavigatorFocused) CopySlide(); else CopySelection(); e.Handled = true; return; }
         if (ctrl && !shift && key == Key.X) { CutSelection(); e.Handled = true; return; }

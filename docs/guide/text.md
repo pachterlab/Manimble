@@ -15,8 +15,9 @@ Formatting you have applied to part of the text follows the words it covers as y
 different position in the sentence, it stays bold.
 
 !!! note "Text made by code"
-    Text produced by computation, such as an f-string or a string built from variables, can't be retyped on the
-    canvas. The inspector says so; edit it in the [source pane](source.md) instead.
+    Text that a helper function or an f-string makes can be retyped too: Manimble changes the string it comes from.
+    A few cases, such as text calculated in a loop, can't be. Manimble then names the line that makes the text, so
+    you can edit it in the [source pane](source.md). See [Limitations](../reference/limitations.md).
 
 ### Text used in several places
 

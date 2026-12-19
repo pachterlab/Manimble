@@ -85,6 +85,7 @@ both, as on the Mac.
 | `BioCartoon.cs` | the BioCartoon icon search panel (the `biocartoon` command line) and inserting its icons |
 | `PythonPlot.cs` | Python plots: the plot editor, running the code, and pointing the picture at a new output |
 | `VideoWindow.cs` | videos that pause: the window that sets the pauses, their text and the sound, and inserting or changing the video; `MANIMBLE_TEST_VIDEO=<file>` checks it headlessly |
+| `LaterBuildsTest.cs` | `MANIMBLE_TEST_LATER=<slide>` checks moves into later builds, text made by code, dark-mode pictures and opening decks headlessly |
 | `Script.cs`, `ScriptPane.cs` | scripted presentations: the script (`script.json`), its panel, speech and pointer, and the runner on the show |
 | `Feedback.cs`, `FeedbackWiring.cs` | feedback notes (`feedback.json`): the notes layer, the list, Presenter View's Feedback Mode |
 | `SlideCanvas.cs` | the canvas: the exact frame when idle, backdrop and sprites while dragging or while an optimistic edit waits for its render |

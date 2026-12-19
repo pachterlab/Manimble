@@ -22,6 +22,7 @@ The engine edits the deck folder it was opened on. Front ends should open a *wor
 | cmd | arguments | result |
 |---|---|---|
 | `open` | `deck` (folder with the scene `.py` files), `cache?` (cache folder, default `<deck>/.manimble`; renders and the workers' manim Text/TeX cache live there, so it should outlive the working copy) | `{ok: true}` |
+| `close` | | `{ok: true}`; stops the open deck's renders and workers |
 | `state` | `current?` (slide on screen; re-rendered first if its source changed) | `{deck, path, scenes: [{name, file, line, status, hidden, thumb?, stops?, error?}], unusedScenes: [same summary], canUndo, canRedo, undoLabel, hasPresent}`; `scenes` follows `order.txt` and `unusedScenes` contains scene classes outside it; `status` is `ready`, `rendering`, `queued`, `stale`, `pending` or `error` |
 | `scene` | `name` | see below; renders the slide if needed and waits |
 | `edit` | `scene`, `stop`, `oid`, `op`, plus op arguments, `optimistic?` (default true) | `{ok, message?, siblings?, changed?: {file, ranges}, pageNumber?, optimistic?, oneBuild?}` or `{ok: false, error}`; `pageNumber` is true when the edit changed a slide-number line. A `move` or `resize` returns at once with `optimistic: true`: the source is patched and committed, and `scene` describes the slide with the object shifted or scaled by hand (its `optimistic` flag set) while the render that verifies the edit runs; a `rendered` event follows when it holds, an `edit_failed` event when it was rolled back (other edits wait for that verdict). `optimistic: false` waits for the render as every other op does |
@@ -97,6 +98,8 @@ previews an edit.
 `stop` only, through `var.shift((x, y, 0))  # manimble build` where the build starts and the opposite
 `# manimble build end` shift after the `next_slide()` that ends it, and returns `oneBuild: true`; code not laid out for
 that moves it in every build), `spread` (turns that one-build move at `stop` into a move in every build),
+`spread_later` (carries the one-build move at `stop` on into the later builds that had the object at its old place;
+offered for the builds in the object's `laterBuilds`),
 `resize {ratio}`, `endpoints {sx, sy, ex, ey, startAnchor?, endAnchor?}` (lines; anchors as for `insert`, an end left in place keeps its source), `table {rows}`, `delete`
 (cuts the element out of the code that makes and shows it; a named element that other code depends on keeps its
 name and only stops being shown), `decorate {kind: underline|strike, on}`, `highlight {color?: "#RRGGBB", opacity?}`

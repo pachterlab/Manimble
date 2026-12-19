@@ -119,6 +119,9 @@ public sealed class ObjInfo
     public JsonElement? Decorations { get; set; }
     public int Siblings { get; set; }
     public string Loc { get; set; } = "";
+    public string? Site { get; set; }                // the call in the slide's code that made it: objects with the same one move as one
+    public int[]? LaterBuilds { get; set; }          // builds it was moved in alone while later ones still have it at its old place
+    public bool? TextMade { get; set; }              // made by a helper or an expression: retyped there, but not wrapped or styled in part
     public bool? TextOk { get; set; }
     public string? TextLoc { get; set; }
     public string? TextNote { get; set; }

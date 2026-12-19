@@ -163,6 +163,7 @@
         <MenuItem Header="_Group" InputGestureText="Ctrl+G" Click="Group_Click"/>
         <MenuItem Header="_Ungroup" InputGestureText="Ctrl+Shift+G" Click="Ungroup_Click"/>
         <Separator/>
+        <MenuItem Header="Apply Move to _Later Builds" InputGestureText="Ctrl+Alt+A" Click="LaterMove_Click"/>
         <MenuItem Header="Apply Move to All B_uilds" InputGestureText="Ctrl+Shift+A" Click="SpreadMove_Click"/>
         <MenuItem Header="Apply Move to _Matching Builds" InputGestureText="Ctrl+Alt+Shift+A" Click="SpreadMatchingMove_Click"/>
       </MenuItem>
