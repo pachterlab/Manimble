@@ -15,6 +15,7 @@ Project/
     ├── manim.cfg            Manim settings: background colour, resolution, frame rate
     ├── order.txt            the slides of the show, in order
     ├── manimble_helpers.py  helper functions Manimble adds when needed
+    ├── manimble_video.py    the Video class, when a slide has a video
     ├── feedback.json        feedback notes
     ├── script.json          the presentation script and voice settings
     ├── present.json         chapters and link regions for the animated show (optional)

@@ -277,6 +277,16 @@ extension MainController {
                 m.addItem(link)
             }
             for item in bioCartoonMenuItems() { m.addItem(item) }
+            if o.kind == "video", o.video?.pauses != nil {
+                let edit = NSMenuItem(title: "Edit Pauses…", action: #selector(editVideoPausesPressed), keyEquivalent: "")
+                edit.target = self
+                m.addItem(edit)
+            }
+            if canApplyToLaterBuilds {
+                let later = NSMenuItem(title: "Apply Move to Later Builds", action: #selector(applyMoveToLaterBuilds), keyEquivalent: "")
+                later.target = self
+                m.addItem(later)
+            }
             addArrangeItems(to: m)
             return m
         }

@@ -146,6 +146,15 @@ final class Workspace {
         }
     }
 
+    /// Whether the original's files are no longer what this copy was made from (or last saved as): another program, an
+    /// agent say, wrote the deck since.
+    var originalChanged: Bool {
+        if originalMissing { return false }
+        if baseline.contains(where: { (try? Data(contentsOf: original.appendingPathComponent($0.key))) != $0.value }) { return true }
+        return ((try? FileManager.default.contentsOfDirectory(atPath: original.path)) ?? [])
+            .contains { $0.hasSuffix(".py") && !$0.hasPrefix(".") && baseline[$0] == nil }
+    }
+
     /// The deck folder is no longer where it was opened from (moved, renamed or deleted in the Finder).
     var originalMissing: Bool {
         var isDir: ObjCBool = false

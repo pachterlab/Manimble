@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -192,6 +193,7 @@ def convert(source: Path, destination: Path, *, slides: str | None = None,
         clips, (width, height) = _slide_clips(archive, project, scenes)
         work = Path(temporary)
         segments: list[str] = []
+        sounds: list[tuple[Path | None, float, float]] = []      # (clip with sound, its rate, length of the build)
         for index, clip in enumerate(clips, 1):
             input_path = work / f"source-{index:04d}{Path(clip.archive_path).suffix}"
             segment_name = f"segment-{index:04d}.mp4"
@@ -213,7 +215,10 @@ def convert(source: Path, destination: Path, *, slides: str | None = None,
                         "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                         "-video_track_timescale", str(fps * 1000), segment_name]
             _run(command, cwd=work, context=f"rendering {clip.scene}, build {clip.build}")
-            input_path.unlink()
+            loud = clip.kind != "image" and _has_sound(ffmpeg, input_path)
+            sounds.append((input_path if loud else None, float(clip.playback_rate), _seconds(ffmpeg, work / segment_name)))
+            if not loud:
+                input_path.unlink()
             segments.append(segment_name)
             if index == 1 or index == len(clips) or index % 10 == 0:
                 print(f"Converted {index}/{len(clips)} builds", file=sys.stderr)
@@ -221,11 +226,46 @@ def convert(source: Path, destination: Path, *, slides: str | None = None,
         listing = work / "segments.ffconcat"
         listing.write_text("ffconcat version 1.0\n" + "".join(f"file '{name}'\n" for name in segments))
         movie = work / "movie.mp4"
-        _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-              "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy",
-              "-movflags", "+faststart", str(movie)], cwd=work, context="joining builds")
+        command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                   "-f", "concat", "-safe", "0", "-i", str(listing)]
+        if any(path for path, _, _ in sounds):
+            # whole frames, as the picture is, or the sound would drift from build to build
+            names = [f"sound-{index:04d}.wav" for index in range(1, len(sounds) + 1)]
+            for name, (path, rate, length) in zip(names, sounds):
+                _run(_sound_args(ffmpeg, path, rate, round(length * fps) / fps, name), cwd=work, context="reading the sound")
+            track = work / "sounds.ffconcat"
+            track.write_text("ffconcat version 1.0\n" + "".join(f"file '{name}'\n" for name in names))
+            command += ["-f", "concat", "-safe", "0", "-i", str(track), "-map", "0:v", "-map", "1:a",
+                        "-c:a", "aac", "-b:a", "192k"]
+        _run(command + ["-c:v", "copy", "-movflags", "+faststart", str(movie)], cwd=work, context="joining builds")
         os.replace(movie, destination)
         return len(clips), len(set(clip.scene for clip in clips))
+
+
+def _has_sound(ffmpeg: str, path) -> bool:
+    out = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-i", str(path)], capture_output=True, text=True).stderr
+    return re.search(r"Stream #.*Audio:", out) is not None
+
+
+def _sound_args(ffmpeg: str, path, rate: float, length: float, out: str) -> list[str]:
+    """The command that writes a build's sound (silence for `path` None) as a WAV exactly `length` seconds long."""
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    if path is None:
+        command += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+    else:
+        tempo = []
+        while rate > 2 or rate < 0.5:                        # what one atempo filter takes
+            tempo.append(2.0 if rate > 2 else 0.5)
+            rate /= tempo[-1]
+        chain = ["aresample=48000"] + [f"atempo={t}" for t in tempo + [rate] if t != 1] + ["apad"]
+        command += ["-i", str(path), "-vn", "-af", ",".join(chain)]
+    return command + ["-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-t", f"{length:.6f}", out]
+
+
+def _seconds(ffmpeg: str, path: Path) -> float:
+    out = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-i", str(path)], capture_output=True, text=True).stderr
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", out)
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0.0
 
 
 def _run(command: list[str], *, cwd: Path, context: str) -> None:

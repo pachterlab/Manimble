@@ -90,20 +90,63 @@ enum DarkMode {
         return images ? mapped : keepingPictures(mapped, original: img, path: path)
     }
 
+    /// One layer of a frame with pictures, from the engine's pics.json: where its file goes (fractions of the slide,
+    /// y from the top) and whether it is an inserted picture.
+    private struct Layer: Decodable {
+        var file: String, x, y, w, h: Double, picture: Bool
+        init(from d: Decoder) throws {
+            var c = try d.unkeyedContainer()
+            file = try c.decode(String.self)
+            x = try c.decode(Double.self); y = try c.decode(Double.self)
+            w = try c.decode(Double.self); h = try c.decode(Double.self)
+            picture = try c.decode(Bool.self)
+        }
+    }
+    private struct Pics: Decodable { var pages: [String: [[Double]]]; var layers: [String: [Layer]]? }
+
+    /// The frame put together again from its layers, pictures in their own colours and the rest mapped, as the canvas
+    /// draws it: what shows through a transparent picture is mapped too. Nil when a layer is missing.
+    private static func composite(_ layers: [Layer], dir: String, width w: Int, height h: Int) -> CGImage? {
+        func context() -> CGContext? {
+            let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            c?.interpolationQuality = .high
+            return c
+        }
+        guard let out = context() else { return nil }
+        let all = CGRect(x: 0, y: 0, width: w, height: h)
+        var i = 0
+        while i < layers.count {
+            // neighbouring layers of one kind are drawn together, so each run is mapped once
+            let picture = layers[i].picture
+            guard let run = context() else { return nil }
+            while i < layers.count, layers[i].picture == picture {
+                let l = layers[i]
+                guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: dir + "/" + l.file) as CFURL, nil),
+                      let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+                run.draw(img, in: CGRect(x: l.x * Double(w), y: (1 - l.y - l.h) * Double(h), width: l.w * Double(w), height: l.h * Double(h)))
+                i += 1
+            }
+            guard let img = run.makeImage(), let shown = picture ? img : apply(img) else { return nil }
+            out.draw(shown, in: all)
+        }
+        return out.makeImage()
+    }
+
     /// Where the inserted pictures sit on a rendered frame, from the engine's pics.json beside it ([x0, y0, x1, y1]
     /// fractions, y from the top). Render folders are never rewritten, so a found entry is kept.
-    private static var picsByDir: [String: [String: [[Double]]]] = [:]
+    private static var picsByDir: [String: Pics] = [:]
     private static let picsLock = NSLock()
-    static func pictureBoxes(path: String) -> [[Double]] {
-        let url = URL(fileURLWithPath: path), dir = url.deletingLastPathComponent().path
+    static func pictureBoxes(path: String) -> [[Double]] { pics(path: path)?.pages[(path as NSString).lastPathComponent] ?? [] }
+    private static func pics(path: String) -> Pics? {
+        let dir = (path as NSString).deletingLastPathComponent
         picsLock.lock(); defer { picsLock.unlock() }
         if picsByDir[dir] == nil {
-            struct Pics: Decodable { var pages: [String: [[Double]]] }
             guard let d = try? Data(contentsOf: URL(fileURLWithPath: dir + "/pics.json")),
-                  let p = try? JSONDecoder().decode(Pics.self, from: d) else { return [] }
-            picsByDir[dir] = p.pages
+                  let p = try? JSONDecoder().decode(Pics.self, from: d) else { return nil }
+            picsByDir[dir] = p
         }
-        return picsByDir[dir]?[url.lastPathComponent] ?? []
+        return picsByDir[dir]
     }
 
     /// A mapped frame with the pictures' own pixels put back, as the canvas draws it (View ▸ Recolor Images Too off).
@@ -111,6 +154,8 @@ enum DarkMode {
         let boxes = pictureBoxes(path: path).filter { $0.count == 4 }
         guard !boxes.isEmpty else { return mapped }
         let w = mapped.width, h = mapped.height
+        if let layers = pics(path: path)?.layers?[(path as NSString).lastPathComponent],
+           let whole = composite(layers, dir: (path as NSString).deletingLastPathComponent, width: w, height: h) { return whole }
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return mapped }

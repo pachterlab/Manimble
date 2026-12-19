@@ -90,6 +90,7 @@
         <MenuItem Header="_Word Table…" Tag="word" Click="InsertTable_Click"/>
         <MenuItem Header="_Math Table…" Tag="math" Click="InsertTable_Click"/>
         <MenuItem Header="_Image…" InputGestureText="Ctrl+Shift+I" Click="InsertImage_Click"/>
+        <MenuItem Header="_Video…" Click="InsertVideo_Click"/>
         <MenuItem Header="Python _Plot…" Click="InsertPythonPlot_Click"/>
         <Separator/>
         <MenuItem Header="Slide _Numbers…" Click="SlideNumbers_Click"/>
@@ -162,6 +163,7 @@
         <MenuItem Header="_Group" InputGestureText="Ctrl+G" Click="Group_Click"/>
         <MenuItem Header="_Ungroup" InputGestureText="Ctrl+Shift+G" Click="Ungroup_Click"/>
         <Separator/>
+        <MenuItem Header="Apply Move to _Later Builds" InputGestureText="Ctrl+Alt+A" Click="LaterMove_Click"/>
         <MenuItem Header="Apply Move to All B_uilds" InputGestureText="Ctrl+Shift+A" Click="SpreadMove_Click"/>
         <MenuItem Header="Apply Move to _Matching Builds" InputGestureText="Ctrl+Alt+Shift+A" Click="SpreadMatchingMove_Click"/>
       </MenuItem>
@@ -612,6 +614,12 @@
               </Button>
               <TextBox x:Name="BorderBox" KeyDown="BorderBox_KeyDown" ToolTip="#RRGGBB · Enter applies · empty removes the border" Margin="4,0,0,0"/>
             </DockPanel>
+            <!-- a video: its file, pauses and sound -->
+            <StackPanel Margin="0,0,0,6" x:Name="VideoFields" Visibility="Collapsed">
+              <TextBlock x:Name="VideoFile" FontSize="12" TextTrimming="CharacterEllipsis"/>
+              <Button x:Name="EditPausesButton" Content="Edit Pauses…" Click="EditVideoPauses_Click" HorizontalAlignment="Left" Margin="0,4,0,4" Padding="10,3"/>
+              <TextBlock x:Name="VideoNote" FontSize="11.5" Opacity="0.7" TextWrapping="Wrap"/>
+            </StackPanel>
             <!-- geometry: centre, size, rotation (frame pixels, degrees) -->
             <Grid Margin="0,0,0,4" x:Name="GeometryFields">
               <Grid.ColumnDefinitions>

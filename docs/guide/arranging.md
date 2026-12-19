@@ -29,6 +29,11 @@ On a slide with several builds, a drag moves the object in the build on screen o
 its position, so you can lay out each step of a slide separately. Manimble writes this as a marked `shift` at the
 start of the build and the opposite shift at its end.
 
+When later builds still have the object at its old place, an **Apply to Later Builds** button appears under it. The
+button, **Apply Move to Later Builds** in the right-click and **Arrange** menus, and <kbd>⌃</kbd><kbd>⌘</kbd><kbd>A</kbd>
+all move the object in those builds too. Builds where it stood somewhere else keep their layout. This works whenever
+such an object is selected, not only right after the move.
+
 To move the object in every build instead, choose **Arrange ▸ Apply Move to All Builds**
 (<kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd>) right after the move.
 

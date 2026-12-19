@@ -362,6 +362,13 @@ final class CanvasView: MTKView {
         others = []
     }
 
+    /// One of `ids` for each call of the slide's code that made them (the lines of one text are made by one): moving
+    /// that one moves the others, so a move of them all is sent once.
+    func oneEachSite(_ ids: [Int]) -> [Int] {
+        var seen = Set<String>()
+        return ids.filter { id in sceneObjects[String(id)]?.site.map { seen.insert($0).inserted } ?? true }
+    }
+
     private func together(_ count: Int, _ label: String, _ body: () -> Void) {
         if count > 1, let f = onManyEdits { f(label, body) } else { body() }
     }
@@ -402,6 +409,8 @@ final class CanvasView: MTKView {
     // drag state
     private var dragStart: CGPoint?
     private var dragOID: Int?
+    private var dragMoved = false               // the pointer left the place it was pressed at
+    private var shiftToggle: Int?               // a selected object shift-clicked: deselected on release unless dragged
     private var dragHandle: Handle?
     private var dragBox: Box?
     /// The text box's outline while a side handle is dragged.
@@ -524,7 +533,37 @@ final class CanvasView: MTKView {
     }
     required init(coder: NSCoder) { fatalError() }
 
-    private func needsDisplay2() { layoutTextEditor(); feedbackLayer?.relayout(); scriptLayer?.needsDisplay = true; layoutCornerButton(); setNeedsDisplay(bounds) }
+    private func needsDisplay2() { layoutTextEditor(); feedbackLayer?.relayout(); scriptLayer?.needsDisplay = true; layoutCornerButton(); layoutLaterButton(); setNeedsDisplay(bounds) }
+
+    /// A button under an object that was moved in this build alone while later builds still have it at its old
+    /// place (`offersLater`): carries the move on into them.
+    var offersLater: ((Int) -> Bool)?
+    var onApplyLater: (() -> Void)?
+    private(set) lazy var laterButton: NSButton = {
+        let b = NSButton(title: "", target: self, action: #selector(laterPressed))
+        b.attributedTitle = NSAttributedString(string: "Apply to Later Builds", attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.white])
+        b.isBordered = false
+        b.wantsLayer = true; b.layer?.cornerRadius = 11
+        b.layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 0.424, blue: 0.047, alpha: 0.92).cgColor
+        b.toolTip = "Later builds still have this object at its old place: move it there too (⌃⌘A)"
+        b.isHidden = true
+        addSubview(b)
+        return b
+    }()
+    @objc private func laterPressed() { onApplyLater?() }
+    private func layoutLaterButton() {
+        guard inline == nil, drawTool == nil, dragOID == nil, marqueeStart == nil,
+              let s = selectedIDs.first(where: { offersLater?($0) == true }), overrides[s] == nil, let b = currentBox(s) else {
+            if !laterButton.isHidden { laterButton.isHidden = true }
+            return
+        }
+        let r = viewRect(b), w = laterButton.intrinsicContentSize.width + 20, h: CGFloat = 22
+        let below = r.minY - h - 12
+        let x = min(max(r.midX - w / 2, 6), max(6, bounds.width - w - 6))
+        laterButton.frame = CGRect(x: x, y: below >= 6 ? below : min(r.maxY + 12, bounds.height - h - 6), width: w, height: h)
+        laterButton.isHidden = false
+    }
 
     /// A round button in the top-right corner of the hovered object, for objects the host gives a corner action
     /// (a Python plot's ▶ runs its code again).
@@ -1050,7 +1089,7 @@ final class CanvasView: MTKView {
                     if lineOverrides[sp.oid] != nil || sp.oid == inline?.oid && inline?.cell == nil { continue }
                     let hole = sp.oid == inline?.oid ? inline?.cell?.area : nil
                     let o = overrides[sp.oid]
-                    let map = darkImages || sceneObjects[String(sp.oid)]?.kind != "image"
+                    let map = darkImages || !["image", "video"].contains(sceneObjects[String(sp.oid)]?.kind ?? "")
                     if let o = o, let rep = o.replacement, let b = stop.box(of: sp.oid) {
                         let r = replacementBox(sp.oid, o, ink: b, rep)
                         drawTex(rep.tex, r.x0, r.y0, r.w, r.h)
@@ -1300,13 +1339,13 @@ final class CanvasView: MTKView {
     /// Plain text whose string is in the source: its box can be made wider or narrower (re-wrapping it).
     private func wrappable(_ oid: Int) -> Bool {
         guard let o = sceneObjects[String(oid)] else { return false }
-        return o.kind == "text" && o.textOk != false && inline?.oid != oid
+        return o.kind == "text" && o.textOk != false && o.textMade != true && inline?.oid != oid
     }
 
     /// A picture or shape: its side handles stretch it (as in PowerPoint), its corners keep its proportions.
     private func stretchable(_ oid: Int) -> Bool {
         guard let o = sceneObjects[String(oid)] else { return false }
-        return o.kind == "image" || o.kind == "shape"
+        return o.kind == "image" || o.kind == "video" || o.kind == "shape"
     }
 
     /// The handles an object's box shows beyond its corners.
@@ -1412,13 +1451,12 @@ final class CanvasView: MTKView {
             marqueeStart = p; marqueeAdds = shift && selection != nil
             return
         }
-        if shift {                                   // shift-click: add to or take out of the selection (a group as a whole)
-            let mates = groupMates(oid)
-            if oid == selection || others.contains(oid) { selectGroup(selectedIDs.filter { !mates.contains($0) }) }
-            else { selectGroup(mates + selectedIDs) }
-            return
-        }
-        if oid != selection, !others.contains(oid) { selectWithGroup(oid) }
+        dragMoved = false; shiftToggle = nil
+        if shift {
+            // shift-click: add to or take out of the selection (a group as a whole). A drag from here moves the
+            // selection along one axis, so an object already in it is taken out on release, if nothing was dragged.
+            if oid == selection || others.contains(oid) { shiftToggle = oid } else { selectGroup(groupMates(oid) + selectedIDs) }
+        } else if oid != selection, !others.contains(oid) { selectWithGroup(oid) }
         dragStart = p; dragOID = oid; dragHandle = nil; dragBox = currentBox(oid)
         dragBase = overrides[oid].map { ($0.dx, $0.dy) } ?? (0, 0)
         dragGroup = [:]
@@ -1511,10 +1549,12 @@ final class CanvasView: MTKView {
             o.dx = dragBase.dx + (b.cx - ax) * (k - 1); o.dy = dragBase.dy + (b.cy - ay) * (k - 1)
         } else {
             var dx = Double(p.x - s.x), dy = Double(p.y - s.y)
-            if event.modifierFlags.contains(.shift) { if abs(dx) > abs(dy) { dy = 0 } else { dx = 0 } }
-            if abs(dx) + abs(dy) < 2 && overrides[oid] == nil { return }
+            let lock = event.modifierFlags.contains(.shift) ? (abs(dx) > abs(dy) ? "y" : "x") : ""    // the axis kept still
+            if lock == "y" { dy = 0 } else if lock == "x" { dx = 0 }
+            if abs(dx) + abs(dy) >= 2 { dragMoved = true } else if overrides[oid] == nil { return }
             if snapEnabled && !event.modifierFlags.contains(.option) {
                 (dx, dy, guides) = snapDelta(oid, b, dx, dy)
+                if lock == "y" { dy = 0; guides.removeAll { !$0.vertical } } else if lock == "x" { dx = 0; guides.removeAll { $0.vertical } }
             } else if !guides.isEmpty { guides = [] }
             o.dx = dragBase.dx + dx; o.dy = dragBase.dy + dy
             for (m, base) in dragGroup {             // the rest of the selection follows by the same amount
@@ -1557,7 +1597,7 @@ final class CanvasView: MTKView {
 
     override func mouseUp(with event: NSEvent) {
         defer { dragStart = nil; dragOID = nil; dragHandle = nil; dragBox = nil; dragEnd = nil; guides = []; wrapBand = nil; dragGroup = [:]
-                anchorHost = nil; snapAnchor = nil; dragAnchor = nil }
+                anchorHost = nil; snapAnchor = nil; dragAnchor = nil; shiftToggle = nil; layoutLaterButton() }
         if dragGuide != nil { endGuideDrag(); return }
         if marqueeStart != nil {
             marqueeStart = nil
@@ -1603,6 +1643,10 @@ final class CanvasView: MTKView {
             else { onWrapPreview?(oid, nil, side) }
             return
         }
+        if let t = shiftToggle, !dragMoved {
+            let mates = groupMates(t)
+            selectGroup(selectedIDs.filter { !mates.contains($0) })
+        }
         guard let oid = dragOID, var o = overrides[oid] else { return }
         if dragHandle != nil {
             let sdx = o.dx - dragBase.dx, sdy = o.dy - dragBase.dy     // how far the centre went with the pinned side
@@ -1619,11 +1663,11 @@ final class CanvasView: MTKView {
                 else { o.dx = dragBase.dx; o.dy = dragBase.dy; overrides[oid] = o }
             }
             let group = dragGroup.sorted(by: { $0.key < $1.key })        // the rest of the selection went along
-            together(moved ? group.count + 1 : 0, "move \(group.count + 1) objects") {
-                if moved { onMove?(oid, dx, dy) }
-                for (m, base) in group {
-                    if moved { onMove?(m, dx, dy) }
-                    else if let g = overrides[m], base.dx == 0 && base.dy == 0 && g.kx == 1 && g.ky == 1 && g.replacement == nil { overrides[m] = nil }
+            let movers = moved ? oneEachSite([oid] + group.map(\.key)) : []
+            together(movers.count, "move \(group.count + 1) objects") {
+                for m in movers { onMove?(m, dx, dy) }
+                for (m, base) in group where !moved {
+                    if let g = overrides[m], base.dx == 0 && base.dy == 0 && g.kx == 1 && g.ky == 1 && g.replacement == nil { overrides[m] = nil }
                     else if var g = overrides[m] { g.dx = base.dx; g.dy = base.dy; overrides[m] = g }
                 }
             }

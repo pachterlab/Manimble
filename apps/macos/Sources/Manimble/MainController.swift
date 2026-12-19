@@ -48,6 +48,10 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     var openingDeck = false { didSet { if openingDeck != oldValue { syncStartScreen() } } }
     /// New Deck, Open and the recent decks while no deck is open (StartScreen.swift).
     var startScreen: StartScreen?
+    /// Counts the decks this window opened and closed: an answer asked for before the last of those is about another deck.
+    private(set) var deckGeneration = 0
+    /// A deck asked for while another was still being opened here: opened next (the last one asked for wins).
+    private var nextOpen: (deck: String, confirmed: Bool, what: String)?
     private var setup: Setup?
     var state: StateInfo?
     var showUnusedSlides = false
@@ -248,6 +252,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         canvas.hasCornerAction = { [weak self] oid in self?.plotOf(oid) != nil }
         canvas.onCornerAction = { [weak self] oid in self?.rerunPlot(oid) }
         canvas.onCornerEdit = { [weak self] oid in self?.editPlot(oid) }
+        canvas.offersLater = { [weak self] oid in self?.offersLater(oid) == true }
+        canvas.onApplyLater = { [weak self] in self?.applyMoveToLaterBuilds() }
         canvas.onPlaceholder = { [weak self] ph in self?.beginPlaceholder(ph) }
         canvas.onPlaceholderDelete = { [weak self] line in self?.removePlaceholder(line) }
         canvas.onInlineSelectionStyle = { [weak self] kinds in        // the format bar shows the selected characters'
@@ -745,28 +751,36 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     }
 
     /// `confirmed`: the caller already asked about unsaved edits to the open deck.
-    func open(deck: String, confirmed: Bool = false) {
+    /// `what`: what is about to happen, for the question about unsaved edits.
+    func open(deck: String, confirmed: Bool = false, what: String = "opening another deck") {
         guard engine.isRunning else {
             pendingDeck = deck
             busyPill.show("Waiting for Manimble engine…", symbol: nil, tint: nil, spinning: true, cancellable: false)
             return
         }
         if !confirmed && editsInFlight {                 // the open deck's last edits land first, then the question
-            Task { @MainActor in await finishEdits(); open(deck: deck) }
+            Task { @MainActor in await finishEdits(); open(deck: deck, what: what) }
             return
         }
-        guard confirmed || confirmClose(for: "opening another deck") else { return }
+        if openingDeck { nextOpen = (deck, confirmed, what); return }      // one at a time: two would mix in this window
+        guard confirmed || confirmClose(for: what) else { return }
         if !window.isVisible { window.makeKeyAndOrderFront(nil) }
         closeAnimationPreview()
         window.makeFirstResponder(canvas)
         openingDeck = true
         Task { @MainActor in
+            busyText = "Opening \(((deck as NSString).deletingLastPathComponent as NSString).lastPathComponent)…"
             busy += 1
-            defer { busy -= 1; openingDeck = false }
+            defer {
+                busy -= 1; openingDeck = false; busyText = "Rendering…"
+                if let n = nextOpen { nextOpen = nil; open(deck: n.deck, confirmed: n.confirmed, what: n.what) }
+            }
             do {
                 let ws = try Workspace(deck: deck)
                 workspace?.discard()
                 workspace = ws
+                clearDeck()                              // nothing of the last deck stays up while this one loads
+                window.title = ws.original.deletingLastPathComponent().lastPathComponent + " / " + ws.original.lastPathComponent
                 openFeedback(ws)
                 openScript(ws)
                 if terminal.hasStarted { terminal.start(in: terminalDirectory(ws), original: ws.original.path) }
@@ -774,16 +788,40 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 UserDefaults.standard.set(deck, forKey: "lastDeck")
                 RecentDecks.note(deck)
                 loadGuides()
-                sceneName = nil; scene = nil; selection = nil
-                sourceDraft = nil; sourceEditBase = nil; sourceEditSceneName = nil
-                sourceFocused = false
-                canvas.stop = nil
+                busyText = "Rendering…"
                 await reloadState()
+                if state == nil { await reloadState() }
+                guard state != nil else { throw EngineError.message("The engine did not list the deck's slides.") }
                 if let first = state?.scenes.first { await selectScene(first.name) }
                 updateDocumentState()
                 await checkLatexPackages()
             } catch { alert("Could not open deck", "\(error)") }
         }
+    }
+
+    /// The window without a deck: no slides, canvas, code or notes, and no edits or previews waiting for a slide.
+    func clearDeck() {
+        deckGeneration += 1
+        state = nil; sceneName = nil; scene = nil; selection = nil; stopIndex = 0; shownDir = nil
+        sourceDraft = nil; sourceEditBase = nil; sourceEditSceneName = nil; sourceFocused = false
+        lastChanged = nil; lastBuildMove = nil; renumbered = nil; verifying = false
+        pendingMoves = [:]; pendingTexts = [:]; nudge = [:]
+        collapsedBuilds = []; allBuildPages = [:]; shownBuildsRow = nil
+        canvas.overrides = [:]; canvas.lineOverrides = [:]; canvas.sceneObjects = [:]; canvas.placeholders = []
+        canvas.optimistic = false
+        canvas.stop = nil
+        canvas.dropTextures()
+        sourceView.string = ""
+        notesBox.setText(""); altTextBox.setText(""); buildNotesBox.setText(""); buildNotesFor = nil
+        suppressTable = true; table.reloadData(); suppressTable = false
+        rebuildSteps()
+    }
+
+    /// The deck was opened again while this window shows it: read it again when its files changed since (an agent or
+    /// an editor wrote them), asking first about edits not saved yet.
+    func readAgainIfChanged() {
+        guard let ws = workspace, !openingDeck, ws.originalChanged else { return }
+        open(deck: ws.original.path, what: "reading the deck again, as its files changed since you opened it")
     }
 
     // MARK: working copy
@@ -1118,7 +1156,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     func reloadState() async {
         guard workspace != nil else { return }
-        guard let st = try? await engine.call("state", ["current": sceneName ?? ""], as: StateInfo.self) else { return }
+        let deck = deckGeneration
+        guard let st = try? await engine.call("state", ["current": sceneName ?? ""], as: StateInfo.self), deck == deckGeneration else { return }
         let old = state
         state = st
         // reload only the rows that changed
@@ -1228,9 +1267,17 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     func loadScene(_ name: String, keepStop: Bool, keepOverrides: Bool = false) async {
         busy += 1
         defer { busy -= 1 }
-        guard let sc = try? await engine.call("scene", ["name": name], as: SceneData.self), name == sceneName else { return }
+        let deck = deckGeneration
+        let sc: SceneData
+        do { sc = try await engine.call("scene", ["name": name], as: SceneData.self) } catch {
+            guard name == sceneName, deck == deckGeneration else { return }
+            Engine.note("slide \(name) did not load: \(error)")
+            toast("The slide did not load: \(error)", error: true)
+            return
+        }
+        guard name == sceneName, deck == deckGeneration else { return }
         await renumberObjects(name, to: sc)
-        guard name == sceneName else { return }
+        guard name == sceneName, deck == deckGeneration else { return }
         if let old = scene, old.name == name, old.stops?.first?.png != sc.stops?.first?.png { canvas.dropTextures() }
         if sc.status == "cancelled" {                    // the busy pill's X: keep the last frame, no error shown
             if scene?.name != name { canvas.stop = nil; scene = sc; selection = nil; rebuildSteps(); rebuildInspector() }
@@ -1295,10 +1342,12 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_OFFSLIDE"] != nil, !testRan { testRan = true; offSlideTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_CONNECT"] != nil, !testRan { testRan = true; connectTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_MOVE"] != nil, !testRan { testRan = true; moveTest() }
+        if ProcessInfo.processInfo.environment["MANIMBLE_TEST_LATER"] != nil, !testRan { testRan = true; laterBuildsTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_WRAP"] != nil, !testRan { testRan = true; wrapTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_SHOW"] != nil, !testRan { testRan = true; showTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_FIND"] != nil, !testRan { testRan = true; findTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_PLOT"] != nil, !testRan { testRan = true; plotTest() }
+        if ProcessInfo.processInfo.environment["MANIMBLE_TEST_VIDEO"] != nil, !testRan { testRan = true; videoTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_SCRIPT"] != nil, !testRan { testRan = true; scriptTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_CANCEL"] != nil, !testRan { testRan = true; cancelTest() }
         if ProcessInfo.processInfo.environment["MANIMBLE_TEST_ZOOM"] != nil, !testRan { testRan = true; zoomTest() }
@@ -2199,8 +2248,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             }
             return
         }
-        let kind = ["text": "TEXT", "tex": "FORMULA", "image": "IMAGE", "line": (o.shape ?? "LINE").uppercased(), "shape": (o.shape ?? "SHAPE").uppercased(), "table": "TABLE", "drawing": "DRAWING"][o.kind] ?? o.kind.uppercased()
-        let symbols = ["text": "textformat", "tex": "function", "image": "photo", "line": "line.diagonal", "shape": "square.on.circle", "table": "tablecells", "drawing": "scribble.variable"]
+        let kind = ["text": "TEXT", "tex": "FORMULA", "image": "IMAGE", "video": "VIDEO", "line": (o.shape ?? "LINE").uppercased(), "shape": (o.shape ?? "SHAPE").uppercased(), "table": "TABLE", "drawing": "DRAWING"][o.kind] ?? o.kind.uppercased()
+        let symbols = ["text": "textformat", "tex": "function", "image": "photo", "video": "film", "line": "line.diagonal", "shape": "square.on.circle", "table": "tablecells", "drawing": "scribble.variable"]
         inspector.addArrangedSubview(inspectorHeader(symbol: symbols[o.kind] ?? "square", title: kind.capitalized, detail: o.loc))
         inspector.addArrangedSubview(hairline())
         if o.kind == "text" {
@@ -2216,7 +2265,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 inspector.addArrangedSubview(hint)
                 sharedRow(o)
             } else {
-                let t = NSTextField(wrappingLabelWithString: "Text is generated by code (\(o.textNote ?? "computed")); edit it in the source.")
+                let t = NSTextField(wrappingLabelWithString: "Text is made by the code at \(o.loc) (\(o.textNote ?? "computed")); edit it there.")
                 t.textColor = .systemOrange; width(t); inspector.addArrangedSubview(t)
             }
             styleFields(o, width)
@@ -2235,6 +2284,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         } else if o.kind == "image" {
             inspector.addArrangedSubview(label("File")); inspector.addArrangedSubview(NSTextField(labelWithString: o.image ?? ""))
             borderRow(o)
+        } else if o.kind == "video" {
+            for v in videoRows(o, width) { inspector.addArrangedSubview(v) }
         } else if o.kind == "drawing" {
             let n = NSTextField(wrappingLabelWithString: "\(o.value.capitalized) made by one line of code, kept together: drag to move it, "
                                 + "drag a corner to resize it. Change anything else in the source.")
@@ -2320,7 +2371,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         row([field("Width", dims[0], #selector(wCommitted(_:))), field("Height", dims[1], #selector(hCommitted(_:)))])
         if o.kind != "line" {
             var views: [NSView] = [field("Rotation (°)", o.rotation ?? 0, #selector(rotationCommitted(_:)), decimals: 1)]
-            if o.kind == "image" || o.kind == "shape" {
+            if o.kind == "image" || o.kind == "video" || o.kind == "shape" {
                 let lock = NSButton(checkboxWithTitle: "Keep aspect ratio", target: self, action: #selector(aspectToggled(_:)))
                 lock.state = aspectLocked ? .on : .off; lock.font = Theme.font(11)
                 lock.toolTip = "Off: width and height stretch the picture or shape independently"
@@ -2348,7 +2399,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     /// otherwise a stretch of that dimension alone.
     func commitDimension(width: Double? = nil, height: Double? = nil) {
         guard let s = selection, let o = objInfo, let (w, h) = currentDims(s) else { return }
-        let stretch = !aspectLocked && (o.kind == "image" || o.kind == "shape")
+        let stretch = !aspectLocked && (o.kind == "image" || o.kind == "video" || o.kind == "shape")
         if !stretch {
             if let v = width, v > 0 { commitResize(s, v / w) } else if let v = height, v > 0 { commitResize(s, v / h) }
             return
@@ -2441,7 +2492,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             lastChanged = res.changed
             if res.oneBuild == true, let oid = oid { lastBuildMove = (name, oid, r["stop"] as? Int ?? 0) }
             var msg = res.message == "no change" ? "No change" : "Saved · \(res.message ?? "")"
-            if res.oneBuild == true { msg += " · ⇧⌘A applies it to every build" }
+            if res.oneBuild == true { msg += " · for this build (⌃⌘A: later builds too, ⇧⌘A: every build)" }
             if let n = res.siblings { msg += " (\(n) similar objects share this line; all moved)" }
             toast(msg)
         } else {
@@ -2451,8 +2502,15 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         // the render lands under whatever the user is doing now: only the edited object's preview is settled
         await loadScene(name, keepStop: true, keepOverrides: true)
         if let oid = oid, sceneName == name {
-            settlePreview(name, oid, now: renumbered?(oid) ?? oid, ok: ok, before: before,
+            let now = renumbered?(oid) ?? oid
+            settlePreview(name, oid, now: now, ok: ok, before: before,
                           sized: ["resize", "size"].contains(req["op"] as? String ?? ""))
+            // objects made by the same call went along with a move sent for this one alone
+            if req["op"] as? String == "move", let site = scene?.objects?[String(now)]?.site {
+                for id in canvas.overrides.keys where id != now && scene?.objects?[String(id)]?.site == site && !canvas.isDragging(id) {
+                    canvas.overrides[id] = pendingMoves["\(name):\(now)"].map { Override(dx: $0.dx, dy: $0.dy) }
+                }
+            }
         }
         await reloadState()
         // a restyled or moved slide number: offer it to the other slides once the series of edits is done
@@ -2483,6 +2541,37 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         guard sceneName != nil, player == nil else { return }
         canvas.selectAllObjects()
         window.makeFirstResponder(canvas)
+    }
+
+    /// Whether the selection was moved in this build alone and later builds still have it where it was.
+    var canApplyToLaterBuilds: Bool { canvas.selectedIDs.contains { offersLater($0) } }
+    func offersLater(_ oid: Int) -> Bool {
+        scene?.name == sceneName && scene?.objects?[String(oid)]?.laterBuilds?.contains(stopIndex) == true
+    }
+
+    /// Arrange ▸ Apply Move to Later Builds (⌃⌘A), the right-click menu and the button under the object: the place the
+    /// selected objects have in this build, also in the later builds that had them where they were before.
+    @objc func applyMoveToLaterBuilds() {
+        guard let name = sceneName else { return }
+        let ids = canvas.selectedIDs, stop = stopIndex
+        let work = { [weak self] in
+            guard let self = self else { return }
+            self.submit { [weak self] in
+                guard let self = self, self.sceneName == name else { return }
+                if self.verifying {                         // the move itself is still being checked
+                    _ = try? await self.engine.call("settle", as: OkResult.self)
+                    await self.loadScene(name, keepStop: true, keepOverrides: true)
+                }
+                var any = false
+                // lines of one text share its move: once the first is done the others no longer offer it
+                for id in ids where self.scene?.name == name && self.scene?.objects?[String(id)]?.laterBuilds?.contains(stop) == true {
+                    any = true
+                    await self.runEdit(["op": "spread_later", "oid": id, "scene": name, "stop": stop])
+                }
+                if !any { self.toast("No later build has the selection where it was before a move") }
+            }
+        }
+        if ids.count > 1 { asOneUndoStep("Move in later builds", work) } else { work() }
     }
 
     /// Arrange ▸ Apply Move to All Builds (⇧⌘A): right after a move in one build, that move in every build instead.
@@ -2604,7 +2693,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         nudgeWork?.cancel()
         let w = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            let all = self.nudge; self.nudge = [:]
+            let one = Set(self.canvas.oneEachSite(self.nudge.keys.sorted()))
+            let all = self.nudge.filter { one.contains($0.key) }; self.nudge = [:]
             let send = { for (id, d) in all.sorted(by: { $0.key < $1.key }) { self.commitMove(id, d.dx, d.dy) } }
             if all.count > 1 { self.asOneUndoStep("move \(all.count) objects", send) } else { send() }
         }
@@ -2734,9 +2824,11 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         guard let o = scene?.objects?[String(oid)] else { return }
         if o.kind == "tex" { openLatex(oid) }
         else if plotOf(oid) != nil { editPlot(oid) }
+        else if o.kind == "video" { editVideoPauses(oid) }
         else if o.kind == "text", o.textOk == true {
             if !beginInlineText(oid, o, at: at) { textField?.beginEditing() }
         }
+        else if o.kind == "text" { toast("This text is made by the code at \(o.loc) (\(o.textNote ?? "computed")): change it there", error: true) }
         else if o.kind == "table", !beginCellEdit(oid, o, at: at), let f = tableCells.first?.first { window.makeFirstResponder(f); f.selectText(nil) }
     }
     /// Type into the table cell under `at` (the first cell without one) right on the slide; its inspector cell follows along.
@@ -2824,6 +2916,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     // MARK: LaTeX sheet
 
     var latexSheet: LatexSheet?
+    var videoSheet: VideoSheet?
     var biocartoonPane: BioCartoonPane?
     var backgroundSheet: BackgroundSheet?
     var themeSheet: ThemeSheet?
@@ -3546,6 +3639,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             return sceneName != nil
         case #selector(paste(_:)): return canPasteOnSlide
         case #selector(selectAll(_:)): return sceneName != nil && player == nil
+        case #selector(applyMoveToLaterBuilds):
+            return canApplyToLaterBuilds || (lastBuildMove.map { $0.scene == sceneName && $0.stop == stopIndex } ?? false)
         case #selector(spreadLastMove), #selector(spreadLastMoveMatching): return lastBuildMove.map { $0.scene == sceneName && $0.stop == stopIndex } ?? false
         case #selector(copy(_:)): return sceneName != nil && player == nil && (!canvas.selectedIDs.isEmpty || navigatorFocused)
         case #selector(cut(_:)): return sceneName != nil && player == nil && !canvas.selectedIDs.isEmpty
@@ -3623,7 +3718,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             item.state = showUnusedSlides ? .on : .off
             return workspace != nil
         case #selector(playFromCurrent), #selector(insertTextPressed), #selector(insertFormulaPressed), #selector(insertTablePressed),
-             #selector(insertImagePressed), #selector(insertPythonPlotPressed), #selector(insertShapePressed(_:)), #selector(formatBackground), #selector(showBioCartoon):
+             #selector(insertImagePressed), #selector(insertVideoPressed), #selector(insertPythonPlotPressed), #selector(insertShapePressed(_:)), #selector(formatBackground), #selector(showBioCartoon):
             return sceneName != nil && player == nil
         case #selector(playCurrentSlideAnimations): return sceneName != nil && sourceDraft == nil && player == nil && previewScene == nil
         case #selector(toggleTerminal):

@@ -125,6 +125,12 @@ final class ScriptMovieExport {
         }
         let whole = CMTimeRange(start: .zero, duration: length)
         try vt.insertTimeRange(whole, of: video, at: .zero)
+        // the sound of the videos on the slides, under the narration
+        if let sound = try await movie.loadTracks(withMediaType: .audio).first,
+           let st = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            let there = try await sound.load(.timeRange)
+            try st.insertTimeRange(CMTimeRangeGetIntersection(whole, otherRange: there), of: sound, at: there.start)
+        }
 
         // the pointer's keyframes, in seconds and frame points (y up); opacity 0 hides it
         var keys: [(t: Double, p: CGPoint, a: Float)] = [(0, CGPoint(x: slide.midX, y: slide.midY), 0)]
@@ -208,6 +214,11 @@ final class ScriptMovieExport {
         session.outputURL = out
         session.outputFileType = .mp4
         session.videoComposition = vc
+        // a mix makes one track of the narration and the videos' sound; without it the movie gets one of each, and
+        // players play only the first
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = comp.tracks(withMediaType: .audio).map { AVMutableAudioMixInputParameters(track: $0) }
+        if !mix.inputParameters.isEmpty { session.audioMix = mix }
         session.shouldOptimizeForNetworkUse = true
         await session.export()
         guard session.status == .completed else {

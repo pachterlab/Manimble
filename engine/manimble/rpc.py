@@ -15,7 +15,7 @@ import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
-from . import find, theme
+from . import find, theme, video
 from .core import Cancelled, Manimble
 
 _out = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")
@@ -42,9 +42,16 @@ def main():
         old = app["s"]
         if old:
             old.close()
+        app["s"] = None                         # calls meanwhile fail rather than answer for the closed deck
         s = Manimble(a["deck"], python, a.get("cache"))
         s.on_event = send
         app["s"] = s
+        return {"ok": True}
+
+    def close_deck(a):
+        old, app["s"] = app["s"], None
+        if old:
+            old.close()
         return {"ok": True}
 
     def present(a):
@@ -60,6 +67,7 @@ def main():
 
     handlers = {
         "open": open_deck,
+        "close": close_deck,
         "state": lambda a: need().api_state(a.get("current")),
         "dependency_report": lambda a: need().dependency_report(),
         "scene": lambda a: need().api_scene(a["name"]),
@@ -93,6 +101,9 @@ def main():
         "insert_many": lambda a: need().insert_many(a),
         "delete_build": lambda a: need().delete_build(a),
         "new_build": lambda a: need().new_build(a),
+        "video_info": lambda a: video.file_info(a["path"]),
+        "insert_video": lambda a: video.insert(need(), a),
+        "video_pauses": lambda a: video.set_pauses(need(), a),
         "export_python": lambda a: need().export_python(a),
         "export_movie": lambda a: need().export_movie(a),
         "darkmode": lambda a: need().dark_mode(a),
@@ -177,7 +188,7 @@ def main():
         line = line.strip()
         if line:
             req = json.loads(line)
-            if req.get("cmd") == "open":      # order matters: finish before later requests
+            if req.get("cmd") in ("open", "close"):      # order matters: finish before later requests
                 run(req)
             else:
                 pool.submit(run, req)

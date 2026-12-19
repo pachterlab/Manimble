@@ -135,6 +135,6 @@ estimated MP4 running time. `--extract` creates an editable project directory, d
 `.manimble`. Conversion follows `order.txt`; `--slides` accepts 1-based numbers, ranges, and scene names, and keeps
 their deck order. The output defaults to the package name with the requested format's extension. MP4 conversion plays
 each build once at its recorded playback rate and holds its final frame for two seconds; use `--hold 0` for no pauses
-or `--fps` to change the frame rate. MP4 output has no audio. PDF and HTML export use the installed Manim Slides
+or `--fps` to change the frame rate. MP4 output has the sound of videos on the slides, but no narration. PDF and HTML export use the installed Manim Slides
 environment. Keep the generated HTML alongside its `_assets` directory when sharing it. Use `--force` to replace
 existing conversion output.

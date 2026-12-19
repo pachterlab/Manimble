@@ -48,7 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let target = URL(fileURLWithPath: deck).standardizedFileURL.resolvingSymlinksInPath()
         if let w = controllers.first(where: { $0.workspace?.original == target }) {
             w.window.makeKeyAndOrderFront(nil)
-        } else if c.workspace == nil && c.pendingDeck == nil {
+            w.readAgainIfChanged()
+        } else if c.workspace == nil && c.pendingDeck == nil && !c.openingDeck {
             c.open(deck: deck, confirmed: true)
         } else {
             openInNewWindow(deck: deck)
@@ -250,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             { let i = item("Word Table…", #selector(MainController.insertTablePressed), "", []); i.representedObject = "word"; return i }(),
             { let i = item("Math Table…", #selector(MainController.insertTablePressed), "", []); i.representedObject = "math"; return i }(),
             item("Image…", #selector(MainController.insertImagePressed), "i", [.command, .shift]),
+            item("Video…", #selector(MainController.insertVideoPressed), "", []),
             item("Python Plot…", #selector(MainController.insertPythonPlotPressed), "", []),
             item("Extract Elements from Image…", #selector(MainController.extractElementsPressed), "", []),
             .separator(),
@@ -347,6 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Group", #selector(MainController.groupObjects), "g"),
             item("Ungroup", #selector(MainController.ungroupObjects), "g", [.command, .shift]),
             .separator(),
+            item("Apply Move to Later Builds", #selector(MainController.applyMoveToLaterBuilds), "a", [.command, .control]),
             item("Apply Move to All Builds", #selector(MainController.spreadLastMove), "a", [.command, .shift]),
             item("Apply Move to Matching Builds", #selector(MainController.spreadLastMoveMatching), "a", [.command, .shift, .option]),
             .separator(),

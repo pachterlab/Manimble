@@ -3,7 +3,8 @@
 Every build's clip (what Manim Slides renders for `manim-slides present`) plays once at its recorded playback rate and
 holds its final frame for `hold` seconds; image builds are shown for `hold` seconds. Each clip is encoded as its own
 segment, scaled and padded to the frame size, then the segments are joined with a stream copy. The same recipe as the
-`manimbler --convert` command line tool, applied to the deck's own `slides/` folder instead of a package. No audio."""
+`manimbler --convert` command line tool, applied to the deck's own `slides/` folder instead of a package. When a clip has sound (a video on a slide), so does
+the movie: each build's sound is cut to its segment's length, and they are encoded as one track at the end."""
 
 from __future__ import annotations
 
@@ -54,6 +55,7 @@ def write_movie(clips: list[dict], size: tuple[int, int], destination: str, *, h
         work = Path(temporary)
         segments: list[str] = []
         lengths: list[float] = []
+        loud = [c["kind"] != "image" and _has_sound(ffmpeg, c["path"]) for c in clips]
         for index, clip in enumerate(clips, 1):
             if progress:
                 progress(index - 1, len(clips), clip.get("label", ""))
@@ -78,14 +80,42 @@ def write_movie(clips: list[dict], size: tuple[int, int], destination: str, *, h
             _run(command, cwd=work, context=f"encoding {clip.get('label', 'a build')}", run=run)
             segments.append(segment)
             lengths.append(_length(ffmpeg, work / segment))
+            if any(loud):                            # in whole frames, as the picture is, or the sound would drift
+                _run(_sound_args(ffmpeg, os.path.abspath(clip["path"]) if loud[index - 1] else None, float(clip.get("rate") or 1.0),
+                                 round(lengths[-1] * fps) / fps, f"sound-{index:04d}.wav"),
+                     cwd=work, context=f"the sound of {clip.get('label', 'a build')}", run=run)
         listing = work / "segments.ffconcat"
         listing.write_text("ffconcat version 1.0\n" + "".join(f"file '{name}'\n" for name in segments))
         movie = work / "movie.mp4"
-        _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0",
-              "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(movie)],
+        command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
+        if any(loud):
+            sounds = work / "sounds.ffconcat"
+            sounds.write_text("ffconcat version 1.0\n" + "".join(f"file 'sound-{i:04d}.wav'\n" for i in range(1, len(clips) + 1)))
+            command += ["-f", "concat", "-safe", "0", "-i", str(sounds), "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "192k"]
+        _run(command + ["-c:v", "copy", "-movflags", "+faststart", str(movie)],
              cwd=work, context="joining the builds", run=run)
         os.replace(movie, dest)
     return lengths
+
+
+def _has_sound(ffmpeg: str, path) -> bool:
+    out = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-i", str(path)], capture_output=True, text=True).stderr
+    return re.search(r"Stream #.*Audio:", out) is not None
+
+
+def _sound_args(ffmpeg: str, path, rate: float, length: float, out: str) -> list[str]:
+    """The command that writes a build's sound (silence for `path` None) as a WAV exactly `length` seconds long."""
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    if path is None:
+        command += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+    else:
+        tempo = []
+        while rate > 2 or rate < 0.5:                        # what one atempo filter takes
+            tempo.append(2.0 if rate > 2 else 0.5)
+            rate /= tempo[-1]
+        chain = ["aresample=48000"] + [f"atempo={t}" for t in tempo + [rate] if t != 1] + ["apad"]
+        command += ["-i", str(path), "-vn", "-af", ",".join(chain)]
+    return command + ["-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-t", f"{length:.6f}", out]
 
 
 def _length(ffmpeg: str, path: Path) -> float:

@@ -78,6 +78,32 @@ public sealed class FormatInfo
     public string? Link { get; set; }
 }
 
+/// A pause of a video on a slide: the video holds at `Time` until the next click, with `Text` on screen.
+public sealed class VideoPause
+{
+    public double Time { get; set; }
+    public string Text { get; set; } = "";
+}
+
+public sealed class VideoInfo
+{
+    public string? Path { get; set; }
+    public double? Duration { get; set; }
+    public bool? Sound { get; set; }                 // whether its sound plays; null: the file has none
+    public List<VideoPause>? Pauses { get; set; }    // null: its parts are written in a way only the source can change
+}
+
+/// video_info: what a video file holds. `Aspect` is width / height once turned by `Rotation` (degrees clockwise).
+public sealed class VideoFileInfo
+{
+    public bool? Ok { get; set; }
+    public string? Error { get; set; }
+    public double Duration { get; set; }
+    public double Aspect { get; set; } = 16.0 / 9;
+    public double Rotation { get; set; }
+    public bool Sound { get; set; }
+}
+
 public sealed class ObjInfo
 {
     public string Kind { get; set; } = "";
@@ -93,6 +119,9 @@ public sealed class ObjInfo
     public JsonElement? Decorations { get; set; }
     public int Siblings { get; set; }
     public string Loc { get; set; } = "";
+    public string? Site { get; set; }                // the call in the slide's code that made it: objects with the same one move as one
+    public int[]? LaterBuilds { get; set; }          // builds it was moved in alone while later ones still have it at its old place
+    public bool? TextMade { get; set; }              // made by a helper or an expression: retyped there, but not wrapped or styled in part
     public bool? TextOk { get; set; }
     public string? TextLoc { get; set; }
     public string? TextNote { get; set; }
@@ -100,6 +129,7 @@ public sealed class ObjInfo
     public string? Image { get; set; }
     public string? ImagePath { get; set; }
     public string? Border { get; set; }
+    public VideoInfo? Video { get; set; }
     public string? Shape { get; set; }
     public double? Rotation { get; set; }
     public double[]? Dims { get; set; }

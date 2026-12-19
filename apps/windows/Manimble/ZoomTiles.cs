@@ -138,7 +138,7 @@ public sealed partial class SlideCanvas
         }
         var view = Images.View;
         HiresTex? Load(HiresTile? t) =>
-            t != null && Images.LoadUncached(t.File, map: Images.RecolorImages || t.Oid is not int o || Scene?.Obj(o)?.Kind != "image") is { } img
+            t != null && Images.LoadUncached(t.File, map: Images.RecolorImages || t.Oid is not int o || Scene?.Obj(o)?.Kind is not ("image" or "video")) is { } img
                 ? new HiresTex(img, new Rect(t.X, t.Y, t.W, t.H)) : null;
         var sprites = new Dictionary<int, HiresTex>();
         foreach (var t in r.Sprites ?? new()) if (t.Oid is int oid && Load(t) is { } x) sprites[oid] = x;
