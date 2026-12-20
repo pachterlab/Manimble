@@ -53,6 +53,7 @@ class WorkerProc:
         self.renders = 0            # renders by the current process: its first one pays the imports and caches
         self.active = False         # a request is waiting for the process's reply
         self.killed = False         # `kill` ended the request in flight: it reports "cancelled", not a retry
+        self.closed = False         # the deck was closed: no process is started again
 
     def _start(self):
         self.renders = 0
@@ -71,6 +72,8 @@ class WorkerProc:
             self.killed = False
             try:
                 for attempt in (0, 1):
+                    if self.closed:
+                        return {"error": CANCELLED}
                     if self.proc is None or self.proc.poll() is not None:
                         self._start()
                     try:
@@ -110,8 +113,10 @@ class WorkerProc:
         return True
 
     def close(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+        self.closed = True
+        proc = self.proc
+        if proc and proc.poll() is None:
+            proc.terminate()
 
     def restart(self):
         """Stop the process after its current request; the next request starts a fresh one (re-reading manim.cfg)."""
@@ -208,6 +213,7 @@ class Manimble:
         self.render_worker = WorkerProc(python, self.deck, "background", media_root)
         self.aux_worker = WorkerProc(python, self.deck, "auxiliary", media_root)
         self.on_event = None
+        self.closed = False
         self.lock = threading.RLock()           # guards the tables below
         self.edit_lock = threading.RLock()      # serialises edits
         self.settle_cv = threading.Condition()  # an optimistic edit's verifying render is still running
@@ -240,6 +246,13 @@ class Manimble:
         self.enqueue_all()
 
     def close(self):
+        """The deck is closed: nothing more is rendered or reported. The render cache is kept by the deck's path, so
+        a render finishing after this would throw away the pictures of the same deck opened again."""
+        self.closed = True
+        self.on_event = lambda ev: None
+        with self.cv:
+            self.queue.clear()
+            self.cv.notify_all()
         self.render_worker.close()
         self.aux_worker.close()
         self.edit_worker.close()
@@ -440,6 +453,7 @@ class Manimble:
                 # Manim workers racing over a generated SVG). Retry them on
                 # the next deck open instead of preserving a dead-end error.
                 if "error" not in res:
+                    self._number(res["data"])
                     self.results[name] = res
                     self._remember(name, res)
             except Exception:
@@ -456,7 +470,7 @@ class Manimble:
             key = self.scene_key(self.scene(name))
         except KeyError:                    # renamed or deleted since the caller listed it
             return "missing"
-        fresh = self._reads_fresh(r)
+        fresh = self._reads_fresh(r) and self._on_disk(name, r)      # (pictures gone from the cache: drawn again)
         if "error" in r and r.get("key") == key and fresh:
             return "error"
         if r.get("key") != key or not fresh:
@@ -479,16 +493,37 @@ class Manimble:
             if self.status(s["name"]) in ("pending", "stale"):
                 self.enqueue(s["name"])
 
+    def _on_disk(self, name: str, rec: dict) -> bool:
+        """Whether a render's pictures are still in the cache."""
+        stops = (rec.get("data") or {}).get("stops")
+        return not stops or (self.cache_dir / name / rec["dir"] / stops[-1]["png"]).exists()
+
+    @staticmethod
+    def _number(data: dict):
+        """`nth`: (place, count) of each object among those one call of the slide's code made with the same text."""
+        same: dict = {}
+        for oid in sorted(data["objects"], key=int):
+            o = data["objects"][oid]
+            if o.get("frames") and o["kind"] in ("text", "tex"):
+                fr = o["frames"][-1]
+                same.setdefault((fr["file"], tuple(fr["pos"]), o["kind"], o["value"]), []).append(o)
+        for alike in same.values():
+            for i, o in enumerate(alike):
+                o["nth"] = [i, len(alike)]
+
     def _loop(self):
         while True:
             with self.cv:
-                while not self.queue:
+                while not self.queue and not self.closed:
                     self.cv.wait()
+                if self.closed:
+                    return
                 name = self.queue.pop(0)
             try:
                 self.render_now(name)
-                if self.on_event:
-                    self.on_event({"event": "rendered", "name": name})
+                send = self.on_event
+                if send:
+                    send({"event": "rendered", "name": name})
             except KeyError:
                 pass                        # the slide was renamed or deleted while it waited
             except Exception:
@@ -506,7 +541,7 @@ class Manimble:
             key = self.scene_key(s)
             cur = self.results.get(name)
             if cur and cur.get("key") == key and "error" not in cur and not cur.get("stale_meta") and not force \
-                    and self._reads_fresh(cur):
+                    and self._reads_fresh(cur) and self._on_disk(name, cur):
                 return cur
             self.rendering.add(name)
             try:
@@ -524,6 +559,7 @@ class Manimble:
                     on_progress=self._progress_reporter(name, cur, cold),
                 )
                 if "error" not in res:
+                    self._number(res)
                     res["anchors"] = anchors
                     res["cold"] = cold
                     worker.renders += 1
@@ -536,7 +572,7 @@ class Manimble:
                         res["timeline"] = [round((lead + f * inner) / wall, 4) for f in res.get("timeline", [])]
                         res["duration"] = round(wall, 3)
                 dependencies = sorted(set(res.get("dependencies", [])))
-                if res.get("error") == CANCELLED:
+                if res.get("error") == CANCELLED or self.closed:
                     return {"key": key, "error": CANCELLED, "dir": sub, "cancelled": True}
                 read_stats = self._stats(self._read_files(dependencies))
                 if "error" in res:
@@ -713,6 +749,7 @@ class Manimble:
             shift[f] = delta
         data = dict(data)
         objects = copy.deepcopy(data["objects"])
+        stops = [dict(st, site=copy.deepcopy(st["site"])) if st.get("site") else st for st in data["stops"]]
 
         def fix(frames):
             for fr in frames:
@@ -726,7 +763,10 @@ class Manimble:
                 fix(ev.get("frames", []))
             if o.get("group"):
                 fix(o["group"]["frames"])
-        data["objects"] = objects
+        for st in stops:
+            if st.get("site"):
+                fix([st["site"]])
+        data["objects"], data["stops"] = objects, stops
         return data
 
     def fresh_record(self, name: str) -> dict:
@@ -942,6 +982,7 @@ class Manimble:
                     for n in self.planner.names_of(o):
                         named.setdefault(n, []).append(int(oid))
         objects = {}
+        later = {} if rec.get("optimistic") else self._offer_later(name, data)
         for oid, o in data["objects"].items():
             k = (o["frames"][-1]["file"], tuple(o["frames"][-1]["pos"]))
             info = {
@@ -949,8 +990,10 @@ class Manimble:
                 "siblings": counts[k], "font": o.get("font"), "weight": o.get("weight"), "slant": o.get("slant"),
                 "italic": o.get("italic"), "bold": o.get("bold"), "colors": o.get("colors"),
                 "loc": f"{o['frames'][-1]['file']}:{o['frames'][-1]['pos'][0]}",
+                "site": ":".join(map(str, [o["frames"][-1]["file"], *o["frames"][-1]["pos"]])),
                 "rotation": o.get("rotation"), "dims": o.get("dims"),
                 "group": o["group"]["id"] if o.get("group") else None,
+                "laterBuilds": later.get(oid),
             }
             if o["kind"] in ("text", "tex"):
                 info["format"] = self.planner.format_info(o)
@@ -962,6 +1005,8 @@ class Manimble:
                                      (frame["x"] + frame["w"] + fw / 2) * pw / fw, (fh / 2 - frame["y"] + frame["h"]) * ph / fh]
                 t = self.planner.text_target(o)
                 info["textOk"] = t.kind == "node"
+                if t.part is not None or t.computed:
+                    info["textMade"] = True          # retyped in the code that makes it, but not wrapped or styled in part
                 if t.kind == "node":
                     info["textLoc"] = f"{t.src.rel}:{t.node.lineno}"
                     if t.via:
@@ -1212,6 +1257,11 @@ class Manimble:
                         attempts = [(label, self.planner.plan_text(obj, req["value"], req.get("shared", True), styles=styles))]
                     if styles:
                         req = dict(req, want_styles=styles)
+                    t = self.planner.text_target(obj)
+                    if t.part is not None or t.computed:
+                        req = dict(req, want_value=req["value"])     # the helper or the expression must give it back
+                        if t.computed and not self.planner.keeps_code(t, obj["value"], req["value"]):
+                            attempts = [("typed the text in place of the code that computed it", attempts[0][1])]
                 elif op == "wrap":
                     label = "text box width"
                     if obj["kind"] != "text" or not before_box:
@@ -1280,6 +1330,12 @@ class Manimble:
                         return {"ok": False, "error": "no other build had this element in the same place"}
                     label = "move in matching builds"
                     attempts = self.planner.plan_match_build_move(self.scene(name), obj, stops, stop, builds)
+                elif op == "spread_later":
+                    builds = self._later_builds(name, data, oid, stop)
+                    if not builds:
+                        return {"ok": False, "error": "no later build has this element where it was before its move"}
+                    label = "move in later builds"
+                    attempts = self.planner.plan_later_build_move(self.scene(name), obj, data["stops"], stop, builds)
                 elif op == "table":
                     label = "edit table"
                     attempts = [(label, self.planner.plan_table(obj, req["rows"]))]
@@ -1428,6 +1484,42 @@ class Manimble:
                     return fast
             return self._run_attempts(name, op, req, oid, obj, stop, before_box, data, attempts, ux, uy, label)
 
+    def _later_builds(self, name: str, data: dict, oid: str, stop: int) -> set:
+        """The builds after `stop` where the object stands where it would have in `stop` without its move there."""
+        stops, obj = data["stops"], data["objects"][oid]
+        try:
+            x, y = self.planner.later_shift(self.scene(name), obj, stops, stop)
+        except (EditError, KeyError, SyntaxError):
+            return set()
+        (fw, fh), (pw, ph) = data["frame"], data["size"]
+        here = next((v for v in stops[stop]["visible"] if str(v[0]) == oid), None)
+        if here is None:
+            return set()
+        px, py = x * pw / fw, -y * ph / fh
+        was = (here[1] - px, here[2] - py, here[3] - px, here[4] - py)
+        return {k for k in range(stop + 1, len(stops))
+                for v in stops[k]["visible"] if str(v[0]) == oid and max(abs(v[i + 1] - was[i]) for i in range(4)) < 1.5}
+
+    def _offer_later(self, name: str, data: dict) -> dict:
+        """{oid: builds} where an object was moved in one build alone and later builds still have it at its old
+        place: the app offers to carry the move on into them."""
+        stops = data["stops"]
+        if len(stops) < 2:
+            return {}
+        try:
+            s = self.scene(name)
+            lines = self.project.read(s["file"]).decode("utf-8", "replace").split("\n")[s["line"] - 1:s["end"]]
+        except (OSError, KeyError):
+            return {}
+        moved = {ln.split(".shift(")[0].strip() for ln in lines if ln.rstrip().endswith(self.planner.BUILD_END_MARK)}
+        out = {}
+        for oid, o in data["objects"].items() if moved else ():
+            if moved & set(self.planner.names_of(o)):
+                ks = [k for k in range(len(stops) - 1) if self._later_builds(name, data, oid, k)]
+                if ks:
+                    out[oid] = ks
+        return out
+
     def _settle(self):
         """Wait for the render that verifies an optimistic edit (see `_optimistic`)."""
         with self.settle_cv:
@@ -1480,7 +1572,8 @@ class Manimble:
             ok, why = self._verify(op, req, oid, stop, before_box, new["data"], ux, uy, before=data)
             if ok and op == "wrap" and not framed:
                 written, new = self._keep_edge(name, oid, req, stop, before_box, new, ux, uy, written)
-            if ok and op == "text" and obj["kind"] == "text" and not framed:
+            # (a line of a longer string is placed by the helper that makes it)
+            if ok and op == "text" and obj["kind"] == "text" and not framed and req.get("want_value") is None:
                 # retyped text grows from where it starts, as in a text box: its left edge (centre or right edge, by
                 # its alignment) stays put, and its top when lines were added or removed (a line's ink top moves
                 # with its letters)
@@ -2062,6 +2155,11 @@ class Manimble:
             if abs(((got - want) + 180.0) % 360.0 - 180.0) > 0.5:
                 return False, "later code in the slide overrides this rotation"
             return True, ""
+        if op == "text" and req.get("want_value") is not None:
+            got = {o.get("value") for o in data["objects"].values()}
+            if req["want_value"] not in got and not all(
+                    line.strip() in got for line in req["want_value"].split("\n") if line.strip()):
+                return False, "the code that makes this text does not give back what was typed; edit it in the source"
         if op == "text" and req.get("want_styles"):
             o = data["objects"].get(oid) or {}
             for kind, field in (("italic", "italic"), ("bold", "bold"), ("color", "colors")):
@@ -3160,12 +3258,20 @@ class Manimble:
                 pages[st["png"]] = [[round(v[1] / pw, 5), round(v[2] / ph, 5), round(v[3] / pw, 5), round(v[4] / ph, 5)]
                                     for v in st.get("visible", [])
                                     if (objs.get(str(int(v[0]))) or {}).get("kind") in ("image", "video")]
+            # the layers of the builds with pictures, bottom to top, so a picture keeps what shows through it:
+            # [file, x, y, width, height (fractions of the slide), whether it is a picture]
+            layers = {st["png"]: [[st["bg"], 0, 0, 1, 1, False]] + [
+                [sp["file"], round(sp["x"] / pw, 6), round(sp["y"] / ph, 6), round(sp["w"] / pw, 6), round(sp["h"] / ph, 6),
+                 (objs.get(str(int(sp["oid"]))) or {}).get("kind") in ("image", "video")] for sp in st.get("sprites", [])]
+                for st in data["stops"] if st.get("png") and st.get("bg") and pages[st["png"]]}
             last = next((st["png"] for st in reversed(data["stops"]) if st.get("png")), None)
             if last:
                 pages["thumb.jpg"] = pages[last]
+                if last in layers:
+                    layers["thumb.jpg"] = layers[last]
             f = d / "pics.json"
             if d.is_dir():
-                body = json.dumps({"pages": pages})
+                body = json.dumps({"pages": pages, "layers": layers})
                 if not f.exists() or f.read_text() != body:
                     f.write_text(body)
             done.add(str(d))

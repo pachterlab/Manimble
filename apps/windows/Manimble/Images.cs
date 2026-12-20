@@ -110,32 +110,101 @@ public static class Images
     /// A frame mapped to the view, with the inserted pictures' own pixels put back unless they are recoloured too.
     static BitmapSource Mapped(BitmapSource src, ColorView view, string path)
     {
+        if (!RecolorImages && Layers(path) is { } layers
+            && Composite(layers, Path.GetDirectoryName(path) ?? "", src, view) is { } whole) return whole;
         var boxes = RecolorImages ? new List<double[]>() : PictureBoxes(path);
         return Map(src, view, boxes);
     }
 
-    static readonly Dictionary<string, Dictionary<string, List<double[]>>> picsByDir = new(StringComparer.OrdinalIgnoreCase);
-    sealed class Pics { public Dictionary<string, List<double[]>>? pages { get; set; } }
+    /// The frame put together again from its layers (pics.json: [file, x, y, w, h as fractions of the slide, is a
+    /// picture], bottom to top), pictures in their own colours and the rest mapped, as the canvas draws it: what shows
+    /// through a transparent picture is mapped too. Null when a layer is missing.
+    static BitmapSource? Composite(List<JsonElement[]> layers, string dir, BitmapSource like, ColorView view)
+    {
+        int w = like.PixelWidth, h = like.PixelHeight, stride = w * 4;
+        var page = new byte[stride * h];                 // premultiplied
+        try
+        {
+            for (int i = 0; i < layers.Count;)
+            {
+                // neighbouring layers of one kind are drawn together, so each run is mapped once
+                bool picture = layers[i][5].GetBoolean();
+                var run = new byte[stride * h];
+                for (; i < layers.Count && layers[i][5].GetBoolean() == picture; i++)
+                {
+                    var l = layers[i];
+                    int lw = Math.Max(1, (int)Math.Round(l[3].GetDouble() * w)), lh = Math.Max(1, (int)Math.Round(l[4].GetDouble() * h));
+                    var bi = new BitmapImage();
+                    bi.BeginInit();
+                    bi.CacheOption = BitmapCacheOption.OnLoad;
+                    bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+                    bi.DecodePixelWidth = lw; bi.DecodePixelHeight = lh;
+                    bi.StreamSource = new MemoryStream(File.ReadAllBytes(Path.Combine(dir, l[0].GetString()!)));
+                    bi.EndInit();
+                    Over(run, w, h, bi, (int)Math.Round(l[1].GetDouble() * w), (int)Math.Round(l[2].GetDouble() * h));
+                }
+                if (picture) { Over(page, w, h, run, w, h, 0, 0); continue; }
+                Over(page, w, h, Map(BitmapSource.Create(w, h, 96, 96, PixelFormats.Pbgra32, null, run, stride), view, new()), 0, 0);
+            }
+        }
+        catch (Exception e) { Log.Note($"layers in {dir}: {e.Message}"); return null; }
+        var img = BitmapSource.Create(w, h, like.DpiX, like.DpiY, PixelFormats.Pbgra32, null, page, stride);
+        img.Freeze();
+        return img;
+    }
+
+    static void Over(byte[] to, int w, int h, BitmapSource img, int x, int y)
+    {
+        var conv = new FormatConvertedBitmap(img, PixelFormats.Pbgra32, null, 0);
+        var px = new byte[conv.PixelWidth * 4 * conv.PixelHeight];
+        conv.CopyPixels(px, conv.PixelWidth * 4, 0);
+        Over(to, w, h, px, conv.PixelWidth, conv.PixelHeight, x, y);
+    }
+
+    /// Draws premultiplied pixels over `to` at (x, y), cut at its edges.
+    static void Over(byte[] to, int w, int h, byte[] px, int pw, int ph, int x, int y)
+    {
+        for (int r = Math.Max(0, -y); r < ph && y + r < h; r++)
+            for (int c = Math.Max(0, -x); c < pw && x + c < w; c++)
+            {
+                int s = (r * pw + c) * 4, d = ((y + r) * w + x + c) * 4, a = px[s + 3];
+                if (a == 0) continue;
+                for (int k = 0; k < 4; k++) to[d + k] = (byte)Math.Min(255, px[s + k] + (to[d + k] * (255 - a) + 127) / 255);
+            }
+    }
+
+    static readonly Dictionary<string, Pics> picsByDir = new(StringComparer.OrdinalIgnoreCase);
+    sealed class Pics
+    {
+        public Dictionary<string, List<double[]>>? pages { get; set; }
+        public Dictionary<string, List<JsonElement[]>>? layers { get; set; }
+    }
+
+    static List<JsonElement[]>? Layers(string path) =>
+        PicsOf(path)?.layers?.GetValueOrDefault(Path.GetFileName(path)) is { Count: > 0 } l && l.All(x => x.Length == 6) ? l : null;
 
     /// Where the inserted pictures sit on a rendered frame, from pics.json beside it ([x0, y0, x1, y1] fractions of
     /// the slide, y from the top; written by the engine). Render folders are never rewritten, so a found file is kept.
-    public static List<double[]> PictureBoxes(string path)
+    public static List<double[]> PictureBoxes(string path) =>
+        PicsOf(path)?.pages?.GetValueOrDefault(Path.GetFileName(path))?.Where(x => x.Length == 4).ToList() ?? new();
+
+    static Pics? PicsOf(string path)
     {
         var dir = Path.GetDirectoryName(path) ?? "";
         lock (picsByDir)
         {
-            if (!picsByDir.TryGetValue(dir, out var pages))
+            if (!picsByDir.TryGetValue(dir, out var pics))
             {
                 try
                 {
                     var f = Path.Combine(dir, "pics.json");
-                    if (!File.Exists(f)) return new();
-                    pages = JsonSerializer.Deserialize<Pics>(File.ReadAllText(f))?.pages ?? new();
+                    if (!File.Exists(f)) return null;
+                    pics = JsonSerializer.Deserialize<Pics>(File.ReadAllText(f)) ?? new();
                 }
-                catch (Exception e) { Log.Note($"pics.json in {dir}: {e.Message}"); return new(); }
-                picsByDir[dir] = pages;
+                catch (Exception e) { Log.Note($"pics.json in {dir}: {e.Message}"); return null; }
+                picsByDir[dir] = pics;
             }
-            return pages.TryGetValue(Path.GetFileName(path), out var b) ? b.Where(x => x.Length == 4).ToList() : new();
+            return pics;
         }
     }
 

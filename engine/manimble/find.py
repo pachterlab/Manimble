@@ -199,7 +199,7 @@ def _replace_all(m, pat, repl: str, regex: bool, notes: bool = False) -> dict:
                 if t.kind != "node":
                     skipped += n
                     continue
-                key = (t.src.rel,) + t.src.span(t.node)
+                key = (t.src.rel,) + t.src.span(t.node) + (t.part,)
                 if key in done:                       # one literal shown by several objects (a shared constant)
                     touched = True
                     continue

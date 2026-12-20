@@ -90,13 +90,8 @@ extension MainController {
         closeAnimationPreview()
         terminal.terminateAll()          // its shells ran in the working copy, which goes now
         workspace?.discard(); workspace = nil
-        state = nil; sceneName = nil; scene = nil; selection = nil
-        sourceDraft = nil; sourceEditBase = nil; sourceEditSceneName = nil; sourceFocused = false
-        canvas.stop = nil
-        sourceView.string = ""
-        notesBox.setText(""); altTextBox.setText("")
-        suppressTable = true; table.reloadData(); suppressTable = false
-        rebuildSteps()
+        clearDeck()
+        if engine.isRunning { Task { _ = try? await engine.raw("close") } }      // its working copy is gone: stop rendering it
         window.isDocumentEdited = false
         window.title = "Manimble"; window.subtitle = ""
     }

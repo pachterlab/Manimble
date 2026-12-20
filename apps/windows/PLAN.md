@@ -64,6 +64,11 @@ an MSIX or zip build, and a CI job in `.github/workflows`.
 - **Videos:** Insert > Video… and Edit Pauses… are in (`VideoWindow.cs`; the engine's `video_info`, `insert_video` and
   `video_pauses`), written on a Mac: compiled, not yet run on Windows. To check there: `MANIMBLE_TEST_VIDEO=<file>`, a
   phone video held upright (WPF may or may not turn it itself), and the sound in the animated show.
+- **Moves into later builds, text made by code, opening decks:** Arrange > Apply Move to Later Builds (Ctrl+Alt+A, the
+  right-click menu and a button under the object), Shift-drag from a selected object, pictures keeping their
+  transparency in dark mode (`Images.cs`, from the layers in pics.json), and one deck opened at a time are in, written
+  on a Mac: compiled, not yet run on Windows. To check there: `MANIMBLE_TEST_LATER=<slide>` (`LaterBuildsTest.cs`), on
+  a copy of a deck.
 - **Phase 3, presenting and sharing:** the animated show, the animation preview and Presenter View are done; New Deck,
   export (PowerPoint, PDF, movie, Beamer, Python) and import (PowerPoint, Beamer) are in. Portable projects are in:
   Save Project Copy, Save .manimble and Share .manimble (`.manimble`, the Mac app's format) and opening packages. Scripted

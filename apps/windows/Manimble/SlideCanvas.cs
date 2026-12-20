@@ -74,6 +74,8 @@ public sealed partial class SlideCanvas : Border
     public event Action? DrawToolChanged;
     /// Text or formula retyped.
     public event Action<int, string>? TextCommitted;
+    /// Asked to retype a text that only the code can change.
+    public event Action<int>? TextRefused;
     /// One table cell retyped on the slide: the table, row, column and its new text.
     public event Action<int, int, int, string>? CellCommitted;
     /// Something dragged from elsewhere in the app dropped on the slide (an icon from the BioCartoon panel), at a frame point.
@@ -93,6 +95,7 @@ public sealed partial class SlideCanvas : Border
     int? hover;
     Point downAt;
     Vector dragDelta;              // a move in progress
+    List<int>? unselectOnUp;       // a selected object Shift- or Ctrl-clicked: deselected on release unless dragged
     int dragOid;                   // the object of a resize or endpoint drag
     int dragEnd;                   // 0 = start, 1 = end of a line
     double dragKX = 1, dragKY = 1; // a resize in progress: its factors and how far the centre goes with them
@@ -315,6 +318,29 @@ public sealed partial class SlideCanvas : Border
     }
 
     int? CornerAt(Point p) => CornerTarget() is int c && CornerRect(c) is Rect r && r.Contains(p) ? c : null;
+
+    /// An object moved in this build alone while later builds still have it at its old place, and the click on the
+    /// "Apply to Later Builds" button under it.
+    public Func<int, bool>? OffersLater;
+    public event Action? ApplyLater;
+
+    /// Where that button is: under the selected object (above it at the slide's bottom), inside the slide.
+    Rect? LaterRect()
+    {
+        if (OffersLater == null || mode != Mode.None || drawTool != null || editor != null) return null;
+        foreach (var oid in Selected)
+        {
+            if (Overrides.ContainsKey(oid) || !OffersLater(oid) || BoxOf(oid) is not Rect b) continue;
+            double w = 144 / Scale, h = 22 / Scale, gap = 12 / Scale;
+            double y = b.Bottom + gap + h <= frame.Height ? b.Bottom + gap : Math.Max(0, b.Top - gap - h);
+            return new Rect(Math.Clamp(b.X + b.Width / 2 - w / 2, 0, Math.Max(0, frame.Width - w)), y, w, h);
+        }
+        return null;
+    }
+
+    /// Objects made by the same call of the slide's code move together: one of `ids` for each call.
+    public List<int> OneEachSite(IEnumerable<int> ids) =>
+        ids.GroupBy(i => Scene?.Obj(i)?.Site ?? "#" + i).Select(g => g.First()).ToList();
 
     /// The user guide under a frame point (within a few screen pixels).
     int? GuideAt(Point p)
@@ -707,6 +733,17 @@ public sealed partial class SlideCanvas : Border
             };
             overlay.Children.Add(tri);
         }
+        if (LaterRect() is Rect lb)
+            overlay.Children.Add(Placed(new Border
+            {
+                Width = lb.Width, Height = lb.Height, CornerRadius = new CornerRadius(lb.Height / 2), IsHitTestVisible = false,
+                Background = new SolidColorBrush(Color.FromArgb(0xeb, 0xff, 0x6c, 0x0c)),
+                Child = new TextBlock
+                {
+                    Text = "Apply to Later Builds", FontSize = 11.5 / Scale, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                },
+            }, lb.X, lb.Y));
         if (band is Rect bd)
         {
             if (mode == Mode.Marquee)
@@ -825,7 +862,7 @@ public sealed partial class SlideCanvas : Border
 
     /// Plain text whose string is in the source: its box can be made wider or narrower (re-wrapping it). Not a shared
     /// constant's text: its box comment would belong to every use of it.
-    bool Wrappable(int oid) => Scene?.Obj(oid) is { Kind: "text" } o && o.TextOk != false && o.Shared == null && editingOid != oid;
+    bool Wrappable(int oid) => Scene?.Obj(oid) is { Kind: "text" } o && o.TextOk != false && o.TextMade != true && o.Shared == null && editingOid != oid;
 
     /// A picture or shape: its side handles stretch it (as in PowerPoint), its corners keep its proportions.
     bool Stretchable(int oid) => Scene?.Obj(oid) is { Kind: "image" or "video" or "shape" };
@@ -895,6 +932,7 @@ public sealed partial class SlideCanvas : Border
             overlay.CaptureMouse();
             return;
         }
+        if (LaterRect() is Rect lr && lr.Contains(p)) { ApplyLater?.Invoke(); return; }
         if (CornerAt(p) is int ca)
         {
             CornerAction?.Invoke(ca);
@@ -931,7 +969,8 @@ public sealed partial class SlideCanvas : Border
             var members = WithGroup(oid);
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
             {
-                if (Selected.Contains(oid)) Selected.RemoveAll(members.Contains); else Selected.AddRange(members.Where(m => !Selected.Contains(m)));
+                // a drag from here moves the selection, so one already in it is taken out on release, if nothing was dragged
+                if (Selected.Contains(oid)) unselectOnUp = members.ToList(); else Selected.AddRange(members.Where(m => !Selected.Contains(m)));
                 DrawOverlay();
                 SelectionChanged?.Invoke();
             }
@@ -985,6 +1024,8 @@ public sealed partial class SlideCanvas : Border
                 var delta = p - downAt;
                 if (mode == Mode.Press && delta.Length * Scale < 3) return;
                 mode = Mode.Move;
+                unselectOnUp = null;
+                guides.Clear();
                 dragDelta = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)     // Shift: horizontal or vertical only
                     ? (Math.Abs(delta.X) > Math.Abs(delta.Y) ? new Vector(delta.X, 0) : new Vector(0, delta.Y))
                     : Snap(delta);
@@ -1042,7 +1083,7 @@ public sealed partial class SlideCanvas : Border
                 return;
         }
         if (drawTool != null) return;
-        if (CornerAt(p) != null) { Cursor = Cursors.Hand; return; }
+        if (CornerAt(p) != null || LaterRect()?.Contains(p) == true) { Cursor = Cursors.Hand; return; }
         if (HandleAt(p) is { } hd)
         {
             Cursor = hd.which >= 32 ? Cursors.SizeNS : hd.which >= 20 ? Cursors.SizeWE : hd.which >= 10 ? Cursors.Cross : hd.which is 0 or 3 ? Cursors.SizeNWSE : Cursors.SizeNESW;
@@ -1078,6 +1119,15 @@ public sealed partial class SlideCanvas : Border
         {
             case Mode.Guide:
                 EndGuideDrag();
+                break;
+            case Mode.Press:
+                if (unselectOnUp is { } gone)
+                {
+                    unselectOnUp = null;
+                    Selected.RemoveAll(gone.Contains);
+                    SelectionChanged?.Invoke();
+                }
+                DrawOverlay();                // (the button under the selection was hidden while pressed)
                 break;
             case Mode.Wrap:
             {
@@ -1234,6 +1284,7 @@ public sealed partial class SlideCanvas : Border
     {
         if (Scene?.Obj(oid) is not { } o || BoxOf(oid) is not Rect r) return;
         if (o.Kind == "table") { BeginCellEdit(oid, at); return; }
+        if (o.IsText && o.TextOk == false) { Select(new[] { oid }); TextRefused?.Invoke(oid); return; }
         CancelEdit();
         Select(new[] { oid });
         editingOid = oid;

@@ -42,9 +42,16 @@ def main():
         old = app["s"]
         if old:
             old.close()
+        app["s"] = None                         # calls meanwhile fail rather than answer for the closed deck
         s = Manimble(a["deck"], python, a.get("cache"))
         s.on_event = send
         app["s"] = s
+        return {"ok": True}
+
+    def close_deck(a):
+        old, app["s"] = app["s"], None
+        if old:
+            old.close()
         return {"ok": True}
 
     def present(a):
@@ -60,6 +67,7 @@ def main():
 
     handlers = {
         "open": open_deck,
+        "close": close_deck,
         "state": lambda a: need().api_state(a.get("current")),
         "dependency_report": lambda a: need().dependency_report(),
         "scene": lambda a: need().api_scene(a["name"]),
@@ -180,7 +188,7 @@ def main():
         line = line.strip()
         if line:
             req = json.loads(line)
-            if req.get("cmd") == "open":      # order matters: finish before later requests
+            if req.get("cmd") in ("open", "close"):      # order matters: finish before later requests
                 run(req)
             else:
                 pool.submit(run, req)
